@@ -118,9 +118,13 @@ func (sf *SockFetcher) FetchStats(cfg *Config) (*DataPoint, error) {
 // carrying none.
 func sockDataPoint(status *ptp.TimeStatusNPTLV, pds *ptp.ParentDataSetTLV, cds *ptp.CurrentDataSetTLV) *DataPoint {
 	accuracyNS := pds.GrandmasterClockQuality.ClockAccuracy.Duration().Nanoseconds()
+	ingressTimeNS := status.IngressTimeNS
+	if status.MasterOffsetNS == 0 || cds.MeanPathDelay == 0 {
+		ingressTimeNS = 0 // ptp4l stamps syncs before it has measured
+	}
 
 	return &DataPoint{
-		IngressTimeNS:         status.IngressTimeNS,
+		IngressTimeNS:         ingressTimeNS,
 		MasterOffsetNS:        float64(status.MasterOffsetNS),
 		PathDelayNS:           cds.MeanPathDelay.Nanoseconds(),
 		ClockAccuracyNS:       float64(int64(status.GMPresent) * accuracyNS),

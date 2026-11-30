@@ -293,26 +293,14 @@ func TestDataPointSanityCheck(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "zero offset",
+			name: "measured zero offset and path delay",
 			in: &DataPoint{
 				IngressTimeNS:     1647359186979431900,
-				MasterOffsetNS:    0,
-				PathDelayNS:       213.0,
 				FreqAdjustmentPPB: 212131,
 				ClockAccuracyNS:   25.0,
+				ServoState:        2,
 			},
-			wantErr: true,
-		},
-		{
-			name: "zero delay",
-			in: &DataPoint{
-				IngressTimeNS:     1647359186979431900,
-				MasterOffsetNS:    123,
-				PathDelayNS:       0,
-				FreqAdjustmentPPB: 212131,
-				ClockAccuracyNS:   25.0,
-			},
-			wantErr: true,
+			wantErr: false,
 		},
 		{
 			name: "zero freq",
@@ -711,29 +699,29 @@ func TestPublishRawDataPointGauges(t *testing.T) {
 		}
 	}
 
-	zeroIngress, zeroOffset, zeroDelay, zeroFreq := base, base, base, base
+	zeroIngress, measuredZeros, zeroFreq := base, base, base
 	zeroIngress.IngressTimeNS = 0
-	zeroOffset.MasterOffsetNS = 0
-	zeroDelay.PathDelayNS = 0
+	measuredZeros.MasterOffsetNS = 0
+	measuredZeros.PathDelayNS = 0
 	zeroFreq.FreqAdjustmentPPB = 0
 	zeroAccuracy, unlocked, unknownAccuracy := base, base, base
 	zeroAccuracy.ClockAccuracyNS = 0
 	unlocked.ServoState = 1
 	unknownAccuracy.ClockAccuracyNS = float64(ptp.ClockAccuracyUnknown.Duration())
 
+	measurement := []string{"ingress_time_ns", "master_offset_ns", "path_delay_ns"}
 	testCases := []struct {
-		name      string
-		data      DataPoint
-		wantError string
-		heldGauge string
+		name       string
+		data       DataPoint
+		wantError  string
+		heldGauges []string
 	}{
-		{"zero ingress time", zeroIngress, "ingress time is 0", "ingress_time_ns"},
-		{"zero master offset", zeroOffset, "master offset is 0", "master_offset_ns"},
-		{"zero path delay", zeroDelay, "path delay is 0", "path_delay_ns"},
-		{"zero frequency adjustment", zeroFreq, "frequency adjustment is 0", "freq_adj_ppb"},
-		{"zero clock accuracy", zeroAccuracy, "clock accuracy is 0", ""},
-		{"unlocked servo", unlocked, "servo state is 1, not locked", ""},
-		{"unknown clock accuracy", unknownAccuracy, "clock accuracy is unknown", ""},
+		{"zero ingress time", zeroIngress, "ingress time is 0", measurement},
+		{"measured zero offset and path delay", measuredZeros, "", nil},
+		{"zero frequency adjustment", zeroFreq, "frequency adjustment is 0", []string{"freq_adj_ppb"}},
+		{"zero clock accuracy", zeroAccuracy, "clock accuracy is 0", nil},
+		{"unlocked servo", unlocked, "servo state is 1, not locked", nil},
+		{"unknown clock accuracy", unknownAccuracy, "clock accuracy is unknown", nil},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -741,12 +729,16 @@ func TestPublishRawDataPointGauges(t *testing.T) {
 			s := newTestDaemon(&Config{RingSize: 1}, st)
 			s.publishRawDataPointGauges(&accepted)
 
-			require.EqualError(t, tc.data.SanityCheck(), tc.wantError)
+			if tc.wantError == "" {
+				require.NoError(t, tc.data.SanityCheck())
+			} else {
+				require.EqualError(t, tc.data.SanityCheck(), tc.wantError)
+			}
 			s.publishRawDataPointGauges(&tc.data)
 
 			want := gauges(tc.data)
-			if tc.heldGauge != "" {
-				want[tc.heldGauge] = gauges(accepted)[tc.heldGauge]
+			for _, held := range tc.heldGauges {
+				want[held] = gauges(accepted)[held]
 			}
 			require.Equal(t, want, st.Get())
 		})

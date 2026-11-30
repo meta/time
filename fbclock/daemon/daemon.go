@@ -106,12 +106,6 @@ func (d *DataPoint) SanityCheck() error {
 	if d.IngressTimeNS == 0 {
 		return fmt.Errorf("ingress time is 0")
 	}
-	if d.MasterOffsetNS == 0 {
-		return fmt.Errorf("master offset is 0")
-	}
-	if d.PathDelayNS == 0 {
-		return fmt.Errorf("path delay is 0")
-	}
 	if d.FreqAdjustmentPPB == 0 {
 		return fmt.Errorf("frequency adjustment is 0")
 	}
@@ -378,11 +372,7 @@ func (s *Daemon) calcDriftPPB() (float64, error) {
 func (s *Daemon) publishRawDataPointGauges(data *DataPoint) {
 	if data.IngressTimeNS != 0 {
 		s.stats.SetCounter("ingress_time_ns", data.IngressTimeNS)
-	}
-	if data.MasterOffsetNS != 0 {
 		s.stats.SetCounter("master_offset_ns", int64(data.MasterOffsetNS))
-	}
-	if data.PathDelayNS != 0 {
 		s.stats.SetCounter("path_delay_ns", int64(data.PathDelayNS))
 	}
 	if data.FreqAdjustmentPPB != 0 {

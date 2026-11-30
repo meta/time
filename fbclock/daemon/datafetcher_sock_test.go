@@ -99,3 +99,25 @@ func TestSockDataPointNoGrandmaster(t *testing.T) {
 	require.InDelta(t, 0.0, dp.ClockAccuracyNS, 0)
 	require.EqualError(t, dp.SanityCheck(), "clock accuracy is 0")
 }
+
+func TestSockDataPointBeforePTP4lMeasures(t *testing.T) {
+	testCases := []struct {
+		name          string
+		offsetNS      int64
+		meanPathDelay ptp.TimeInterval
+	}{
+		{"no offset yet", 0, ptp.NewTimeInterval(213.0)},
+		{"no path delay yet", 24536521, 0},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, pds, cds := healthyPTP4lReplies()
+			status.MasterOffsetNS = tc.offsetNS
+			cds.MeanPathDelay = tc.meanPathDelay
+			dp := sockDataPoint(status, pds, cds)
+			dp.FreqAdjustmentPPB = 212131
+
+			require.EqualError(t, dp.SanityCheck(), "ingress time is 0")
+		})
+	}
+}
