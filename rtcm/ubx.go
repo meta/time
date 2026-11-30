@@ -149,3 +149,20 @@ func ParseRawx(payload []byte) (RawxEpoch, error) {
 
 	return epoch, nil
 }
+
+// AlignToSecond moves the epoch to the nearest whole second of receiver time and shifts pseudorange
+// and carrier phase by the same offset, so only the receiver clock bias changes.
+func (e *RawxEpoch) AlignToSecond() {
+	off := e.RcvTow - math.Round(e.RcvTow)
+	if off == 0 {
+		return
+	}
+	e.RcvTow -= off
+	for i := range e.Observations {
+		o := &e.Observations[i]
+		o.PrMes -= off * speedOfLight
+		if o.CpValid && o.CpMes != 0 && (o.GnssID != GnssGLONASS || o.FreqID <= glonassFreqMax) {
+			o.CpMes -= off * speedOfLight / getWavelength(o.GnssID, o.SigID, o.FreqID)
+		}
+	}
+}

@@ -435,6 +435,27 @@ func TestStreamFramesSendsOneEpochPerInterval(t *testing.T) {
 	}
 }
 
+func TestStreamFramesStampsEpochsOnTheWholeSecond(t *testing.T) {
+	conn, err := net.Dial("unix", serveSocket(t, rawxFrame(61217.993), rawxFrame(61219.004)))
+	require.NoError(t, err)
+	defer conn.Close()
+	caster := &recordingWriter{}
+
+	err = streamFrames(t.Context(), conn, caster, slog.New(slog.DiscardHandler), stats.NewJSONStats(),
+		1, descriptor(t, "ADVNULLANTENNA"), rtcm.NewEphCollector(), time.Hour, newEpochGate(0))
+
+	require.ErrorContains(t, err, "EOF")
+	epochs := make([]uint32, 0, 2)
+	for _, w := range caster.writes[1:] {
+		f, err := rtcm.ParseFrame(w)
+		require.NoError(t, err)
+		if f.MessageType == rtcm.TypeGPSMSM7 {
+			epochs = append(epochs, msmEpoch(w))
+		}
+	}
+	require.Equal(t, []uint32{61218000, 61219000}, epochs)
+}
+
 func TestStreamFramesKeepsEpochGateAcrossSocketReconnects(t *testing.T) {
 	caster := &recordingWriter{}
 	epochsGate := newEpochGate(time.Minute)

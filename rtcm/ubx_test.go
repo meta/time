@@ -19,6 +19,7 @@ package rtcm
 import (
 	"encoding/binary"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -157,4 +158,47 @@ func TestParseUBXFrameBadChecksum(t *testing.T) {
 	frame[len(frame)-1] ^= 0xFF // corrupt checksum
 	_, _, err := ParseUBXFrame(frame)
 	require.Error(t, err)
+}
+
+func TestAlignToSecondShiftsObservationsByTheOffset(t *testing.T) {
+	gloFreq := 1602.0e6 + 2*562.5e3 // FreqID 9 is slot k=+2
+	e := RawxEpoch{RcvTow: 230021.993, Observations: []RawxObservation{
+		{GnssID: GnssGPS, SigID: 0, PrMes: 2.2e7, CpMes: 1.156e8, CpValid: true},
+		{GnssID: GnssGLONASS, SigID: 0, FreqID: 9, PrMes: 2.1e7, CpMes: 1.12e8, CpValid: true},
+		{GnssID: GnssGPS, SigID: 0, PrMes: 2.3e7, CpMes: 5e7, CpValid: false},
+		{GnssID: GnssGLONASS, SigID: 0, FreqID: 255, PrMes: 2.0e7, CpMes: 9e7, CpValid: true},
+		{GnssID: GnssBeiDou, SigID: 0, PrMes: 3.8e7, CpMes: 2.0e8, CpValid: true},
+		{GnssID: GnssGPS, SigID: 3, PrMes: 2.2e7, CpMes: 9.0e7, CpValid: true},
+		{GnssID: GnssGalileo, SigID: 5, PrMes: 2.4e7, CpMes: 9.6e7, CpValid: true},
+	}}
+	before := slices.Clone(e.Observations)
+	off := e.RcvTow - 230022
+
+	e.AlignToSecond()
+
+	require.Equal(t, 230022.0, e.RcvTow)
+	require.InDelta(t, before[0].PrMes-off*speedOfLight, e.Observations[0].PrMes, 1e-6)
+	require.InDelta(t, before[0].CpMes-off*1575.42e6, e.Observations[0].CpMes, 1e-6)
+	require.InDelta(t, before[1].CpMes-off*gloFreq, e.Observations[1].CpMes, 1e-6)
+	require.InDelta(t, before[4].CpMes-off*1561.098e6, e.Observations[4].CpMes, 1e-6, "BeiDou B1I")
+	require.InDelta(t, before[5].CpMes-off*1227.60e6, e.Observations[5].CpMes, 1e-6, "GPS L2")
+	require.InDelta(t, before[6].CpMes-off*1207.14e6, e.Observations[6].CpMes, 1e-6, "Galileo E5b")
+	require.Equal(t, before[2].CpMes, e.Observations[2].CpMes, "an invalid phase is left alone")
+	require.Equal(t, before[3].CpMes, e.Observations[3].CpMes, "the phase of an unknown GLONASS slot is left alone")
+	for i, o := range e.Observations {
+		require.InDelta(t, 230021.993-before[i].PrMes/speedOfLight, e.RcvTow-o.PrMes/speedOfLight, 1e-9,
+			"transmit time is unchanged")
+	}
+}
+
+func TestAlignToSecondLeavesAWholeSecondAlone(t *testing.T) {
+	e := RawxEpoch{RcvTow: 230022, Observations: []RawxObservation{
+		{GnssID: GnssGPS, SigID: 0, PrMes: 2.2e7, CpMes: 1.156e8, CpValid: true},
+	}}
+	want := e.Observations[0]
+
+	e.AlignToSecond()
+
+	require.Equal(t, 230022.0, e.RcvTow)
+	require.Equal(t, want, e.Observations[0])
 }

@@ -527,6 +527,7 @@ func streamFrames(
 				logger.Warn("RAWX parse error", "error", err)
 				continue
 			}
+			epoch.AlignToSecond() // onocoy counts only epochs on the whole second
 
 			rawxCount++
 			gpsTowMs := towToMs(epoch.RcvTow)
