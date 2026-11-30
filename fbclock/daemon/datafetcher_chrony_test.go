@@ -18,6 +18,7 @@ package daemon
 
 import (
 	"encoding/binary"
+	"errors"
 	"math"
 	"net"
 	"path/filepath"
@@ -125,6 +126,14 @@ func refclockReply() []uint8 {
 	return reply
 }
 
+// readPHCAt makes s read its PHC at the system clock in TAI plus offset, in a read taking readDelay.
+func readPHCAt(s *Daemon, offset, readDelay time.Duration, err error) {
+	s.getPHCAndSysTimeRealtime = func() (time.Time, time.Time, time.Duration, error) {
+		sysTime := time.Now()
+		return sysTime.Add(leapsectz.UTCOffset + offset), sysTime, readDelay, err
+	}
+}
+
 // trackingBound is the bound and holdover rate ChronyBound gives trackingReply.
 func trackingBound(t *testing.T) (uint64, float64) {
 	t.Helper()
@@ -199,6 +208,59 @@ func TestPollChrony(t *testing.T) {
 	require.ErrorIs(t, err, errCorrectness)
 	require.ErrorIs(t, err, errLocalReference)
 	require.ErrorContains(t, err, "(refid 50484330)")
+
+	// a PTP sample bounds the PHC: its bound, aged 2s at 50us/s, and its rate add to chronyd's
+	const fixtureBoundNS = 1152230
+	require.Equal(t, uint64(fixtureBoundNS), wantBoundNS)
+	ptpIngressNS := ntpTestSysTime.Add(leapsectz.UTCOffset - 2*time.Second).UnixNano()
+	s.state.setLastStoredData(&fbclock.Data{IngressTimeNS: ptpIngressNS, ErrorBoundNS: 80, HoldoverMultiplierNS: 50000})
+	readPHCAt(s, 0, 10, nil)
+	sample, err = s.pollChrony(&ChronyFetcher{address: fakeChronyd(t, refclockReply())}, ntpTestSysTime)
+	require.NoError(t, err)
+	require.Equal(t, wantBoundNS+80+2*50000, sample.errorBoundNS)
+	require.Equal(t, wantHoldoverNS+50000, sample.holdoverMultiplierNS)
+
+	// a PHC read past chronyd's bound by less than the read's delay widens the bound to the read
+	readPHCAt(s, fixtureBoundNS+5, 10, nil)
+	sample, err = s.pollChrony(&ChronyFetcher{address: fakeChronyd(t, refclockReply())}, ntpTestSysTime)
+	require.NoError(t, err)
+	require.Equal(t, wantBoundNS+5+10+80+2*50000, sample.errorBoundNS)
+
+	// further away, chronyd follows a clock the PTP sample doesn't bound, so it stays refused
+	readPHCAt(s, -fixtureBoundNS-30, 20, nil)
+	_, err = s.pollChrony(&ChronyFetcher{address: fakeChronyd(t, refclockReply())}, ntpTestSysTime)
+	require.ErrorIs(t, err, errLocalReference)
+	require.ErrorContains(t, err, "beyond chronyd's bound")
+
+	// a firmware crash jumps the PHC by over 30 s; chronyd stepping the system clock onto it keeps the two
+	// together, but the PTP sample then predates the jump by more than a fresh one could, so it stays refused
+	readPHCAt(s, 0, 10, nil)
+	for _, step := range []time.Duration{30 * time.Second, -30 * time.Second} {
+		_, err = s.pollChrony(&ChronyFetcher{address: fakeChronyd(t, refclockReply())}, ntpTestSysTime.Add(step))
+		require.ErrorIs(t, err, errLocalReference)
+		require.ErrorContains(t, err, "PTP sample is")
+	}
+
+	// an unreadable PHC fails the poll without refusing, so the last good sample holds over
+	readPHCAt(s, 0, 0, errors.New("no PHC"))
+	_, err = s.pollChrony(&ChronyFetcher{address: fakeChronyd(t, refclockReply())}, ntpTestSysTime)
+	require.ErrorContains(t, err, "no PHC")
+	require.NotErrorIs(t, err, errLocalReference)
+
+	// local mode follows no PHC, so a PTP sample doesn't bound it
+	localMode := refclockReply()
+	binary.BigEndian.PutUint32(localMode[28:], 0x7F7F0101)
+	_, err = s.pollChrony(&ChronyFetcher{address: fakeChronyd(t, localMode)}, ntpTestSysTime)
+	require.ErrorIs(t, err, errLocalReference)
+
+	// a negative or non-finite PHC rate is refused, not published
+	readPHCAt(s, 0, 0, nil)
+	for _, rate := range []float64{-1, math.NaN(), math.Inf(1)} {
+		s.state.setLastStoredData(&fbclock.Data{IngressTimeNS: ptpIngressNS, ErrorBoundNS: 80, HoldoverMultiplierNS: rate})
+		_, err = s.pollChrony(&ChronyFetcher{address: fakeChronyd(t, refclockReply())}, ntpTestSysTime)
+		require.ErrorIs(t, err, errCorrectness)
+		require.ErrorContains(t, err, "PHC error bound")
+	}
 }
 
 func TestPopulateNTPDataV3(t *testing.T) {
@@ -254,7 +316,7 @@ func TestPopulateNTPDataV3(t *testing.T) {
 		require.Equal(t, first.Clock.HoldoverMultiplierRaw, later.Clock.HoldoverMultiplierRaw)
 	})
 
-	t.Run("refuses its bound once chronyd follows the PHC", func(t *testing.T) {
+	t.Run("refuses its bound once chronyd follows the PHC with no PTP sample", func(t *testing.T) {
 		const interval = 100 * time.Millisecond
 		s, v3, path := ntpTestDaemon(t, interval)
 		// one good poll, then chronyd steers the clock to the PHC
@@ -270,7 +332,7 @@ func TestPopulateNTPDataV3(t *testing.T) {
 		require.Equal(t, uint64(math.MaxUint32), later.Clock.ErrorBoundNS)
 	})
 
-	t.Run("refuses a previous run's record while chronyd follows the PHC", func(t *testing.T) {
+	t.Run("refuses a previous run's record while chronyd follows the PHC with no PTP sample", func(t *testing.T) {
 		s, v3, path := ntpTestDaemon(t, 100*time.Millisecond)
 		taiNS := ntpTestSysTime.Add(leapsectz.UTCOffset).UnixNano()
 		require.NoError(t, v3.Store(fbclock.SourceNTP, fbclock.DataClock{
@@ -280,6 +342,32 @@ func TestPopulateNTPDataV3(t *testing.T) {
 		startNTP(t, s, fakeChronyd(t, refclockReply()), v3)
 
 		requireRefused(t, path)
+	})
+
+	t.Run("writes chronyd's bound and rate plus the PHC's while chronyd follows the PHC", func(t *testing.T) {
+		wantBoundNS, wantHoldoverNS := trackingBound(t)
+		// the fake answers the first poll only; the rest time out after half of -i
+		const interval = 3 * anchorInterval
+		s, v3, path := ntpTestDaemon(t, interval)
+		ptpIngressNS := time.Now().Add(leapsectz.UTCOffset).UnixNano()
+		s.state.setLastStoredData(&fbclock.Data{IngressTimeNS: ptpIngressNS, ErrorBoundNS: 80, HoldoverMultiplierNS: 50000})
+		readPHCAt(s, 0, 0, nil)
+		startNTP(t, s, fakeChronyd(t, refclockReply()), v3)
+		first := ntpSection(t, path)
+		ageS := float64(first.Clock.IngressTimeNS-ptpIngressNS) / float64(time.Second)
+		require.Equal(t, wantBoundNS+uint64(math.Ceil(80+50000*ageS)), first.Clock.ErrorBoundNS)
+		require.Equal(t, fbclock.FloatAsUint32(wantHoldoverNS+50000), first.Clock.HoldoverMultiplierRaw)
+
+		// readers keep aging that sample at both rates once the polls fail
+		require.Eventually(t, func() bool {
+			_, sections, err := dataSections(path)
+			later := sections["ntp"].Clock
+			return err == nil && later != nil && later.SysclockTimeNS > first.Clock.SysclockTimeNS+int64(2*interval)
+		}, 5*time.Second, 10*time.Millisecond)
+		later := ntpSection(t, path).Clock
+		require.Equal(t, first.Clock.IngressTimeNS, later.IngressTimeNS)
+		require.Equal(t, first.Clock.ErrorBoundNS, later.ErrorBoundNS)
+		require.Equal(t, first.Clock.HoldoverMultiplierRaw, later.HoldoverMultiplierRaw)
 	})
 
 	t.Run("retries after a failed poll", func(t *testing.T) {

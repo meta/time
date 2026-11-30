@@ -52,6 +52,9 @@ const (
 	nsPerSecondPerPPM float64 = 1000.0
 	// anchorInterval is how often v2's shm and v3's sections get fresh anchors.
 	anchorInterval = 100 * time.Millisecond
+	// maxPTPSampleAge is how far a PTP sample's ingress may sit from the system clock for ntp to build on it: sptp
+	// samples every second, while a NIC or time card firmware crash jumps the PHC by over 30 s.
+	maxPTPSampleAge = 10 * time.Second
 )
 
 var errNotEnoughData = errors.New("not enough data points")
@@ -736,15 +739,61 @@ func (s *Daemon) pollChrony(fetcher *ChronyFetcher, sysNow time.Time) (*ntpSampl
 	if err != nil {
 		return nil, err
 	}
+	ingressTimeNS := sysNow.Add(leapsectz.UTCOffset).UnixNano()
 	errorBoundNS, holdoverNS, err := ChronyBound(tracking, s.cfg.MaxDriftRate)
+	if errors.Is(err, errLocalReference) {
+		errorBoundNS, holdoverNS, err = s.chronyBoundOverPHC(tracking, ingressTimeNS, err)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &ntpSample{
-		ingressTimeNS:        sysNow.Add(leapsectz.UTCOffset).UnixNano(),
+		ingressTimeNS:        ingressTimeNS,
 		errorBoundNS:         errorBoundNS,
 		holdoverMultiplierNS: holdoverNS,
 	}, nil
+}
+
+// chronyBoundOverPHC adds the last PTP sample's PHC bound and rate, aged to ingressTimeNS, to chronyd's. It refuses
+// unless chronyd follows a PHC refclock, the sample is fresh and the system clock is within chronyd's bound of its PHC.
+func (s *Daemon) chronyBoundOverPHC(t *chrony.Tracking, ingressTimeNS int64, refused error) (uint64, float64, error) {
+	const phcRefID = 0x504843 // "PHC": chronyd names a `refclock PHC` PHC0, PHC1 and so on
+	last := s.state.getLastStoredData()
+	if last == nil || t.RefID>>8 != phcRefID {
+		return 0, 0, refused
+	}
+	if age := time.Duration(ingressTimeNS - last.IngressTimeNS); age.Abs() > maxPTPSampleAge {
+		return 0, 0, fmt.Errorf("%w: PTP sample is %v from the system clock, beyond %v", refused, age, maxPTPSampleAge)
+	}
+	errorBoundNS, holdoverNS, err := chronyBound(t, s.cfg.MaxDriftRate)
+	if err != nil {
+		return 0, 0, err
+	}
+	// the refid numbers chronyd's refclocks, not devices, so measure its clock against the PHC the sample bounds
+	phcTime, sysTime, readDelay, err := s.getPHCAndSysTimeRealtime()
+	var delayNS uint64
+	if err == nil {
+		delayNS, err = readDelayNS(readDelay)
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("reading %s's PHC against the system clock: %w", s.cfg.Iface, err)
+	}
+	offsetNS := math.Abs(float64(sysTime.Add(leapsectz.UTCOffset).Sub(phcTime)))
+	// further than chronyd's bound even after the read's delay: chronyd follows another clock
+	if offsetNS-float64(delayNS) > float64(errorBoundNS) {
+		return 0, 0, fmt.Errorf("%w: system clock is %.0fns from %s's PHC (read in %dns), beyond chronyd's bound of %dns",
+			refused, offsetNS, s.cfg.Iface, delayNS, errorBoundNS)
+	}
+	// the read is only good to its delay, so the bound covers the wider of the two
+	errorBoundNS = max(errorBoundNS, uint64(math.Ceil(offsetNS))+delayNS)
+	ageS := max(0, float64(ingressTimeNS-last.IngressTimeNS)/float64(time.Second))
+	phcBoundNS := math.Ceil(float64(last.ErrorBoundNS) + last.HoldoverMultiplierNS*ageS)
+	if !(phcBoundNS <= maxChronyBoundNS) || last.HoldoverMultiplierNS < 0 {
+		return 0, 0, fmt.Errorf("%w: PHC error bound is %vns, growing %vns/s",
+			errCorrectness, phcBoundNS, last.HoldoverMultiplierNS)
+	}
+	// the system clock drifts from the PHC while the PHC drifts from UTC, so the rates add
+	return errorBoundNS + uint64(phcBoundNS), holdoverNS + last.HoldoverMultiplierNS, nil
 }
 
 // pollFailure is "" for a good poll, else the same key for polls that fail the same way: err's

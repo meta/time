@@ -44,6 +44,17 @@ const maxChronyBoundNS float64 = 1e18
 // It needs only the reply and the floor, no daemon state and no PHC, so a tool
 // outside the daemon can compute the same bound the daemon publishes.
 func ChronyBound(t *chrony.Tracking, maxDriftRatePPM float64) (errorBoundNS uint64, holdoverNS float64, err error) {
+	errorBoundNS, holdoverNS, err = chronyBound(t, maxDriftRatePPM)
+	// a local reference (a refclock such as the PHC, or local mode) isn't an NTP
+	// server, and chronyd's numbers leave out that reference's own error
+	if err == nil && t.IPAddr == nil {
+		return 0, 0, fmt.Errorf("%w: %w (refid %08X)", errCorrectness, errLocalReference, t.RefID)
+	}
+	return errorBoundNS, holdoverNS, err
+}
+
+// chronyBound is ChronyBound for any reference: chronyd's own distance to what it follows
+func chronyBound(t *chrony.Tracking, maxDriftRatePPM float64) (errorBoundNS uint64, holdoverNS float64, err error) {
 	// the floor is a flag, not chronyd data, and no config check catches a NaN.
 	// Zero is allowed and means no floor.
 	if math.IsNaN(maxDriftRatePPM) || math.IsInf(maxDriftRatePPM, 0) || maxDriftRatePPM < 0 {
@@ -52,11 +63,6 @@ func ChronyBound(t *chrony.Tracking, maxDriftRatePPM float64) (errorBoundNS uint
 	// chronyd has no usable source, so its error model says nothing about our clock
 	if t.LeapStatus == ntp.LeapAlarm {
 		return 0, 0, fmt.Errorf("%w: chronyd is not synchronised", errCorrectness)
-	}
-	// a local reference (a refclock such as the PHC, or local mode) isn't an NTP
-	// server, and chronyd's numbers leave out that reference's own error
-	if t.IPAddr == nil {
-		return 0, 0, fmt.Errorf("%w: %w (refid %08X)", errCorrectness, errLocalReference, t.RefID)
 	}
 	if t.RefTime.UnixNano() <= 0 {
 		return 0, 0, fmt.Errorf("%w: chronyd reference time is not set", errCorrectness)
