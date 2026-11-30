@@ -24,7 +24,6 @@ package stats
 import (
 	"fmt"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	ptp "github.com/facebook/time/ptp/protocol"
@@ -38,9 +37,6 @@ type Stats interface {
 
 	// Snapshot the values so they can be reported atomically
 	Snapshot()
-
-	// Reset atomically sets all the counters to 0
-	Reset()
 
 	// IncSubscription atomically add 1 to the counter
 	IncSubscription(t ptp.MessageType)
@@ -68,30 +64,6 @@ type Stats interface {
 
 	// IncReload atomically add 1 to the counter
 	IncReload()
-
-	// DecSubscription atomically removes 1 from the counter
-	DecSubscription(t ptp.MessageType)
-
-	// DecRX atomically removes 1 from the counter
-	DecRX(t ptp.MessageType)
-
-	// DecTX atomically removes 1 from the counter
-	DecTX(t ptp.MessageType)
-
-	// DecRXSignalingGrant atomically removes 1 from the counter
-	DecRXSignalingGrant(t ptp.MessageType)
-
-	// DecRXSignalingCancel atomically removes 1 from the counter
-	DecRXSignalingCancel(t ptp.MessageType)
-
-	// DecTXSignalingGrant atomically removes 1 from the counter
-	DecTXSignalingGrant(t ptp.MessageType)
-
-	// DecTXSignalingCancel atomically removes 1 from the counter
-	DecTXSignalingCancel(t ptp.MessageType)
-
-	// DecWorkerSubs atomically removes 1 from the counter
-	DecWorkerSubs(workerid int)
 
 	// SetMaxWorkerQueue atomically sets worker queue len
 	SetMaxWorkerQueue(workerid int, queue int64)
@@ -121,246 +93,172 @@ type Stats interface {
 	SetRXDrops(rworker int, drops int64)
 }
 
-// relaxedMapInt64 map of per-worker counters
-type relaxedMapInt64 struct {
-	m []int64
+// PerType holds a counter for every possible PTP message type
+type PerType [256]atomic.Int64
+
+// SendWorkerCounters are updated only by their send worker
+type SendWorkerCounters struct {
+	Queue         atomic.Int64
+	Subscriptions atomic.Int64
+	TXTSAttempts  atomic.Int64
 }
 
-// init initializes the underlying array
-func (s *relaxedMapInt64) init(cnt int) {
-	s.m = make([]int64, cnt)
+// Counters implement the counting methods of Stats with atomics only.
+// A Stats implementation embeds them and reports their values in Snapshot.
+type Counters struct {
+	RX                PerType
+	TX                PerType
+	Subscriptions     PerType
+	RXSignalingGrant  PerType
+	RXSignalingCancel PerType
+	TXSignalingGrant  PerType
+	TXSignalingCancel PerType
+	SendWorkers       []SendWorkerCounters
+	// RXDrops are the kernel's cumulative socket drops per receive worker
+	RXDrops       []atomic.Int64
+	UTCOffsetSec  atomic.Int64
+	ClockAccuracy atomic.Int64
+	ClockClass    atomic.Int64
+	Drain         atomic.Int64
+	Reload        atomic.Int64
+	TXTSMissing   atomic.Int64
+	MinMaxCF      atomic.Int64
 }
 
-// store sets the counter to v for the given key (assumption that worker runs in 1 thread)
-func (s *relaxedMapInt64) store(key int, v int64) {
-	atomic.SwapInt64(&s.m[key], v)
-}
-
-// load returns the current value of the counter for the given key
-func (s *relaxedMapInt64) load(key int) int64 {
-	return atomic.LoadInt64(&s.m[key])
-}
-
-// reset atomically sets all the counters to 0
-func (s *relaxedMapInt64) reset() {
-	for k := range s.m {
-		atomic.SwapInt64(&(s.m[k]), 0)
+// storeMax raises c to v; no CAS, so only one goroutine may raise a given c
+func storeMax(c *atomic.Int64, v int64) {
+	if v > c.Load() {
+		c.Store(v)
 	}
 }
 
-// syncMapInt64 sync map of PTP messages
-type syncMapInt64 struct {
-	sync.Mutex
-	m map[int]int64
-}
-
-// init initializes the underlying map
-func (s *syncMapInt64) init() {
-	s.m = make(map[int]int64)
-}
-
-// keys returns slice of keys of the underlying map
-func (s *syncMapInt64) keys() []int {
-	s.Lock()
-	keys := make([]int, 0, len(s.m))
-	for k := range s.m {
-		keys = append(keys, k)
+// snapshot returns the metrics by name and restarts the counters, except rxdrops.
+// A metric stays reported once it has counted, at 0 while idle, as listed in prev.
+func (c *Counters) snapshot(prev map[string]int64) map[string]int64 {
+	m := make(map[string]int64, len(prev))
+	for name := range prev {
+		m[name] = 0
 	}
-	s.Unlock()
-	return keys
-}
-
-// load gets the value by the key
-func (s *syncMapInt64) load(key int) int64 {
-	s.Lock()
-	defer s.Unlock()
-	return s.m[key]
-}
-
-// load gets the value by the key
-func (s *syncMapInt64) loadAndClear(key int) int64 {
-	s.Lock()
-	defer s.Unlock()
-	v := s.m[key]
-	s.m[key] = 0
-	return v
-}
-
-// inc increments the counter for the given key
-func (s *syncMapInt64) inc(key int) {
-	s.Lock()
-	s.m[key]++
-	s.Unlock()
-}
-
-// dec decrements the counter for the given key
-func (s *syncMapInt64) dec(key int) {
-	s.Lock()
-	s.m[key]--
-	s.Unlock()
-}
-
-// store saves the value with the key
-func (s *syncMapInt64) store(key int, value int64) {
-	s.Lock()
-	s.m[key] = value
-	s.Unlock()
-}
-
-// copy all key-values between maps
-func (s *syncMapInt64) copy(dst *syncMapInt64) {
-	for _, t := range s.keys() {
-		dst.store(t, s.load(t))
+	// reserved message types have no name and share one key, so their counts add up
+	add := func(name string, v int64) {
+		if v != 0 {
+			m[name] += v
+		}
 	}
-}
-
-// copy all key-values between maps
-func (s *syncMapInt64) copyAndClear(dst *syncMapInt64) {
-	for _, t := range s.keys() {
-		dst.store(t, s.loadAndClear(t))
-	}
-}
-
-// reset stats to 0
-func (s *syncMapInt64) reset() {
-	s.Lock()
-	for t := range s.m {
-		s.m[t] = 0
-	}
-
-	s.Unlock()
-}
-
-type counters struct {
-	rx                syncMapInt64
-	rxSignalingGrant  syncMapInt64
-	rxSignalingCancel syncMapInt64
-	subscriptions     syncMapInt64
-	tx                syncMapInt64
-	txSignalingGrant  syncMapInt64
-	txSignalingCancel syncMapInt64
-	txtsattempts      syncMapInt64
-	workerQueue       syncMapInt64
-	workerSubs        syncMapInt64
-	rxDrops           relaxedMapInt64
-	utcoffsetSec      int64
-	clockaccuracy     int64
-	clockclass        int64
-	drain             int64
-	reload            int64
-	txtsMissing       int64
-	minMaxCF          int64
-}
-
-func (c *counters) init(rworkers int) {
-	c.subscriptions.init()
-	c.rx.init()
-	c.tx.init()
-	c.rxSignalingGrant.init()
-	c.rxSignalingCancel.init()
-	c.txSignalingGrant.init()
-	c.txSignalingCancel.init()
-	c.workerQueue.init()
-	c.workerSubs.init()
-	c.txtsattempts.init()
-	c.rxDrops.init(rworkers)
-}
-
-func (c *counters) reset() {
-	c.subscriptions.reset()
-	c.rx.reset()
-	c.tx.reset()
-	c.rxSignalingGrant.reset()
-	c.rxSignalingCancel.reset()
-	c.txSignalingGrant.reset()
-	c.txSignalingCancel.reset()
-	c.workerQueue.reset()
-	c.workerSubs.reset()
-	c.txtsattempts.reset()
-	c.rxDrops.reset()
-	c.utcoffsetSec = 0
-	c.clockaccuracy = 0
-	c.clockclass = 0
-	c.drain = 0
-	c.reload = 0
-	c.txtsMissing = 0
-	c.minMaxCF = 0
-}
-
-// toMap converts counters to a map
-func (c *counters) toMap() (export map[string]int64) {
-	res := make(map[string]int64)
-
-	for _, t := range c.subscriptions.keys() {
-		c := c.subscriptions.load(t)
+	for t := range len(c.RX) {
 		mt := strings.ToLower(ptp.MessageType(t).String())
-		res[fmt.Sprintf("subscriptions.%s", mt)] = c
+		add(fmt.Sprintf("subscriptions.%s", mt), c.Subscriptions[t].Swap(0))
+		add(fmt.Sprintf("rx.%s", mt), c.RX[t].Swap(0))
+		add(fmt.Sprintf("tx.%s", mt), c.TX[t].Swap(0))
+		add(fmt.Sprintf("rx.signaling.grant.%s", mt), c.RXSignalingGrant[t].Swap(0))
+		add(fmt.Sprintf("rx.signaling.cancel.%s", mt), c.RXSignalingCancel[t].Swap(0))
+		add(fmt.Sprintf("tx.signaling.grant.%s", mt), c.TXSignalingGrant[t].Swap(0))
+		add(fmt.Sprintf("tx.signaling.cancel.%s", mt), c.TXSignalingCancel[t].Swap(0))
 	}
-
-	for _, t := range c.rx.keys() {
-		c := c.rx.load(t)
-		mt := strings.ToLower(ptp.MessageType(t).String())
-		res[fmt.Sprintf("rx.%s", mt)] = c
+	for id := range c.SendWorkers {
+		w := &c.SendWorkers[id]
+		add(fmt.Sprintf("worker.%d.queue", id), w.Queue.Swap(0))
+		add(fmt.Sprintf("worker.%d.subscriptions", id), w.Subscriptions.Swap(0))
+		add(fmt.Sprintf("worker.%d.txtsattempts", id), w.TXTSAttempts.Swap(0))
 	}
-
-	for _, t := range c.tx.keys() {
-		c := c.tx.load(t)
-		mt := strings.ToLower(ptp.MessageType(t).String())
-		res[fmt.Sprintf("tx.%s", mt)] = c
-	}
-
-	for _, t := range c.rxSignalingGrant.keys() {
-		c := c.rxSignalingGrant.load(t)
-		mt := strings.ToLower(ptp.MessageType(t).String())
-		res[fmt.Sprintf("rx.signaling.grant.%s", mt)] = c
-	}
-
-	for _, t := range c.rxSignalingCancel.keys() {
-		c := c.rxSignalingCancel.load(t)
-		mt := strings.ToLower(ptp.MessageType(t).String())
-		res[fmt.Sprintf("rx.signaling.cancel.%s", mt)] = c
-	}
-
-	for _, t := range c.txSignalingGrant.keys() {
-		c := c.txSignalingGrant.load(t)
-		mt := strings.ToLower(ptp.MessageType(t).String())
-		res[fmt.Sprintf("tx.signaling.grant.%s", mt)] = c
-	}
-
-	for _, t := range c.txSignalingCancel.keys() {
-		c := c.txSignalingCancel.load(t)
-		mt := strings.ToLower(ptp.MessageType(t).String())
-		res[fmt.Sprintf("tx.signaling.cancel.%s", mt)] = c
-	}
-
-	for _, t := range c.workerQueue.keys() {
-		c := c.workerQueue.load(t)
-		res[fmt.Sprintf("worker.%d.queue", t)] = c
-	}
-
-	for _, t := range c.workerSubs.keys() {
-		c := c.workerSubs.load(t)
-		res[fmt.Sprintf("worker.%d.subscriptions", t)] = c
-	}
-
-	for _, t := range c.txtsattempts.keys() {
-		c := c.txtsattempts.load(t)
-		res[fmt.Sprintf("worker.%d.txtsattempts", t)] = c
-	}
-
 	var drops int64
-	for k := range c.rxDrops.m {
-		drops += c.rxDrops.load(k)
+	for i := range c.RXDrops {
+		drops += c.RXDrops[i].Load()
 	}
-	res["rxdrops"] = drops
+	m["rxdrops"] = drops
+	m["utcoffset_sec"] = c.UTCOffsetSec.Swap(0)
+	m["clockaccuracy"] = c.ClockAccuracy.Swap(0)
+	m["clockclass"] = c.ClockClass.Swap(0)
+	m["drain"] = c.Drain.Swap(0)
+	m["reload"] = c.Reload.Swap(0)
+	m["txts.missing"] = c.TXTSMissing.Swap(0)
+	m["min_max_cf"] = c.MinMaxCF.Swap(0)
+	return m
+}
 
-	res["utcoffset_sec"] = c.utcoffsetSec
-	res["clockaccuracy"] = c.clockaccuracy
-	res["clockclass"] = c.clockclass
-	res["drain"] = c.drain
-	res["reload"] = c.reload
-	res["txts.missing"] = c.txtsMissing
-	res["min_max_cf"] = c.minMaxCF
+// IncSubscription atomically add 1 to the counter
+func (c *Counters) IncSubscription(t ptp.MessageType) { c.Subscriptions[t].Add(1) }
 
-	return res
+// IncRX atomically add 1 to the counter
+func (c *Counters) IncRX(t ptp.MessageType) { c.RX[t].Add(1) }
+
+// IncTX atomically add 1 to the counter
+func (c *Counters) IncTX(t ptp.MessageType) { c.TX[t].Add(1) }
+
+// IncRXSignalingGrant atomically add 1 to the counter
+func (c *Counters) IncRXSignalingGrant(t ptp.MessageType) { c.RXSignalingGrant[t].Add(1) }
+
+// IncRXSignalingCancel atomically add 1 to the counter
+func (c *Counters) IncRXSignalingCancel(t ptp.MessageType) { c.RXSignalingCancel[t].Add(1) }
+
+// IncTXSignalingGrant atomically add 1 to the counter
+func (c *Counters) IncTXSignalingGrant(t ptp.MessageType) { c.TXSignalingGrant[t].Add(1) }
+
+// IncTXSignalingCancel atomically add 1 to the counter
+func (c *Counters) IncTXSignalingCancel(t ptp.MessageType) { c.TXSignalingCancel[t].Add(1) }
+
+// IncWorkerSubs atomically add 1 to the counter
+func (c *Counters) IncWorkerSubs(workerid int) { c.SendWorkers[workerid].Subscriptions.Add(1) }
+
+// IncReload atomically add 1 to the counter
+func (c *Counters) IncReload() { c.Reload.Add(1) }
+
+// SetMaxWorkerQueue atomically sets worker queue len
+func (c *Counters) SetMaxWorkerQueue(workerid int, queue int64) {
+	storeMax(&c.SendWorkers[workerid].Queue, queue)
+}
+
+// SetMaxTXTSAttempts atomically sets number of retries for get latest TX timestamp
+func (c *Counters) SetMaxTXTSAttempts(workerid int, attempts int64) {
+	storeMax(&c.SendWorkers[workerid].TXTSAttempts, attempts)
+}
+
+// IncTXTSMissing atomically increments the counter when all retries to get latest TX timestamp exceeded
+func (c *Counters) IncTXTSMissing() { c.TXTSMissing.Add(1) }
+
+// SetMinMaxCF atomically sets max CF value observed (assuming all CF values are positive)
+// or min CF (if any CF values are negative)
+// CF values may be negative if PTP TCs are malfunctioning
+func (c *Counters) SetMinMaxCF(cf int64) {
+	for {
+		mmCF := c.MinMaxCF.Load()
+		var shouldUpdate bool
+
+		if cf > 0 && mmCF >= 0 && cf > mmCF {
+			shouldUpdate = true
+		} else if cf <= 0 && cf < mmCF {
+			shouldUpdate = true
+		}
+
+		if !shouldUpdate {
+			return
+		}
+
+		// Atomically compare and swap - retry if another goroutine modified the value
+		if c.MinMaxCF.CompareAndSwap(mmCF, cf) {
+			return
+		}
+		// If CompareAndSwap failed, another goroutine modified the value
+		// Continue the loop to retry with the new value
+	}
+}
+
+// SetUTCOffsetSec atomically sets the utcoffset
+func (c *Counters) SetUTCOffsetSec(utcoffsetSec int64) { c.UTCOffsetSec.Store(utcoffsetSec) }
+
+// SetClockAccuracy atomically sets the clock accuracy
+func (c *Counters) SetClockAccuracy(clockaccuracy int64) { c.ClockAccuracy.Store(clockaccuracy) }
+
+// SetClockClass atomically sets the clock class
+func (c *Counters) SetClockClass(clockclass int64) { c.ClockClass.Store(clockclass) }
+
+// SetDrain atomically sets the drain status
+func (c *Counters) SetDrain(drain int64) { c.Drain.Store(drain) }
+
+// SetRXDrops sets the socket drops the kernel reported for the receive worker
+func (c *Counters) SetRXDrops(rworker int, drops int64) {
+	// drops rarely change, and not writing keeps the slot's cache line shared
+	if c.RXDrops[rworker].Load() != drops {
+		c.RXDrops[rworker].Store(drops)
+	}
 }

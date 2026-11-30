@@ -44,7 +44,7 @@ func TestFindWorker(t *testing.T) {
 	}
 	s := Server{
 		Config: c,
-		Stats:  stats.NewJSONStats(1),
+		Stats:  stats.NewJSONStats(1, c.SendWorkers),
 		sw:     make([]*sendWorker, c.SendWorkers),
 	}
 
@@ -78,7 +78,7 @@ func TestFindWorker(t *testing.T) {
 
 func TestFindWorkerOffsetRotates(t *testing.T) {
 	c := &Config{StaticConfig: StaticConfig{TimestampType: timestamp.SW, SendWorkers: 10}}
-	s := Server{Config: c, Stats: stats.NewJSONStats(1), sw: make([]*sendWorker, c.SendWorkers)}
+	s := Server{Config: c, Stats: stats.NewJSONStats(1, c.SendWorkers), sw: make([]*sendWorker, c.SendWorkers)}
 	for i := range c.SendWorkers {
 		s.sw[i] = newSendWorker(i, c, s.Stats)
 	}
@@ -205,7 +205,7 @@ func eventServer(t testing.TB) (*Server, unix.Sockaddr) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	s := &Server{Config: c, Stats: stats.NewJSONStats(1), sw: make([]*sendWorker, c.SendWorkers), ctx: ctx, cancel: cancel}
+	s := &Server{Config: c, Stats: stats.NewJSONStats(1, c.SendWorkers), sw: make([]*sendWorker, c.SendWorkers), ctx: ctx, cancel: cancel}
 	for i := range s.sw {
 		s.sw[i] = newSendWorker(i, c, s.Stats)
 	}
@@ -265,7 +265,7 @@ func TestStartEventListener(t *testing.T) {
 	}
 	s := Server{
 		Config: c,
-		Stats:  stats.NewJSONStats(1),
+		Stats:  stats.NewJSONStats(c.RecvWorkers, c.SendWorkers),
 		sw:     make([]*sendWorker, c.SendWorkers),
 	}
 	go s.startEventListener()
@@ -300,7 +300,7 @@ func TestStartGeneralListener(t *testing.T) {
 	}
 	s := Server{
 		Config: c,
-		Stats:  stats.NewJSONStats(1),
+		Stats:  stats.NewJSONStats(c.RecvWorkers, c.SendWorkers),
 		sw:     make([]*sendWorker, c.SendWorkers),
 	}
 	go s.startGeneralListener()
@@ -310,7 +310,7 @@ func TestStartGeneralListener(t *testing.T) {
 func TestDrain(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := Server{
-		Stats:  stats.NewJSONStats(1),
+		Stats:  stats.NewJSONStats(1, 1),
 		ctx:    ctx,
 		cancel: cancel,
 	}
@@ -323,7 +323,7 @@ func TestDrain(t *testing.T) {
 func TestUndrain(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := Server{
-		Stats:  stats.NewJSONStats(1),
+		Stats:  stats.NewJSONStats(1, 1),
 		ctx:    ctx,
 		cancel: cancel,
 	}
@@ -341,7 +341,7 @@ func TestDrainCountsSubscriptionsUnderWorkerLock(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	s := Server{
 		Config: c,
-		Stats:  stats.NewJSONStats(c.SendWorkers),
+		Stats:  stats.NewJSONStats(1, c.SendWorkers),
 		sw:     make([]*sendWorker, c.SendWorkers),
 		ctx:    ctx,
 		cancel: cancel,
@@ -409,7 +409,7 @@ func TestHandleSighup(t *testing.T) {
 	}
 	s := Server{
 		Config: c,
-		Stats:  stats.NewJSONStats(1),
+		Stats:  stats.NewJSONStats(1, c.SendWorkers),
 		sw:     make([]*sendWorker, c.SendWorkers),
 	}
 	clipi := ptp.PortIdentity{
@@ -473,7 +473,7 @@ func TestHandleSigterm(t *testing.T) {
 	c := &Config{StaticConfig: StaticConfig{PidFile: cfg.Name()}}
 	s := Server{
 		Config: c,
-		Stats:  stats.NewJSONStats(1),
+		Stats:  stats.NewJSONStats(1, 1),
 	}
 
 	err = c.CreatePidFile()

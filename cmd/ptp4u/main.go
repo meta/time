@@ -124,7 +124,7 @@ func main() {
 
 	// Monitoring
 	// Replace with your implementation of Stats
-	st := stats.NewJSONStats(c.RecvWorkers)
+	st := stats.NewJSONStats(c.RecvWorkers, c.SendWorkers)
 	go st.Start(c.MonitoringPort)
 
 	// drain check

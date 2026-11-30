@@ -17,136 +17,123 @@ limitations under the License.
 package stats
 
 import (
-	"slices"
+	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	ptp "github.com/facebook/time/ptp/protocol"
 	"github.com/stretchr/testify/require"
 )
 
-func TestSyncMapInt64Keys(t *testing.T) {
-	s := syncMapInt64{}
-	s.init()
+// delayReqStats is the stats work of one DELAY_REQ
+func delayReqStats(st *JSONStats, worker int) {
+	st.SetRXDrops(worker, 0)
+	st.IncRX(ptp.MessageDelayReq)
+	st.IncTX(ptp.MessageSync)
+	st.SetMaxTXTSAttempts(worker, 1)
+	st.IncTX(ptp.MessageAnnounce)
+	st.SetMaxWorkerQueue(worker, 5)
+}
 
-	expected := []int{24, 42}
-	for _, i := range expected {
-		s.inc(i)
-	}
+func BenchmarkJSONStatsDelayReq(b *testing.B) {
+	const workers = 64
+	st := NewJSONStats(workers, workers)
+	var ids atomic.Int64
+	b.RunParallel(func(pb *testing.PB) {
+		worker := int(ids.Add(1)) % workers
+		for pb.Next() {
+			delayReqStats(st, worker)
+		}
+	})
+}
 
-	found := 0
-	for _, k := range s.keys() {
-		if slices.Contains(expected, k) {
-			found++
+func TestJSONStatsDelayReqZeroAlloc(t *testing.T) {
+	st := NewJSONStats(1, 1)
+	require.Zero(t, testing.AllocsPerRun(100, func() { delayReqStats(st, 0) }))
+}
+
+// The metric names are the ones master built with fmt.Sprintf over the message types it saw
+func TestCountersSnapshotNames(t *testing.T) {
+	var c Counters
+	c.SendWorkers = make([]SendWorkerCounters, 3)
+	c.RXDrops = make([]atomic.Int64, 1)
+	families := []*PerType{&c.Subscriptions, &c.RX, &c.TX, &c.RXSignalingGrant, &c.RXSignalingCancel, &c.TXSignalingGrant, &c.TXSignalingCancel}
+	prefixes := []string{"subscriptions", "rx", "tx", "rx.signaling.grant", "rx.signaling.cancel", "tx.signaling.grant", "tx.signaling.cancel"}
+	want := map[string]int64{}
+	for i, f := range families {
+		for mt := range len(f) {
+			f[mt].Add(1)
+			want[fmt.Sprintf("%s.%s", prefixes[i], strings.ToLower(ptp.MessageType(mt).String()))]++
 		}
 	}
-	require.Equal(t, len(expected), found)
+	for id := range c.SendWorkers {
+		c.SendWorkers[id].Queue.Store(1)
+		c.SendWorkers[id].Subscriptions.Store(1)
+		c.SendWorkers[id].TXTSAttempts.Store(1)
+		want[fmt.Sprintf("worker.%d.queue", id)] = 1
+		want[fmt.Sprintf("worker.%d.subscriptions", id)] = 1
+		want[fmt.Sprintf("worker.%d.txtsattempts", id)] = 1
+	}
+	for _, k := range []string{"rxdrops", "utcoffset_sec", "clockaccuracy", "clockclass", "drain", "reload", "txts.missing", "min_max_cf"} {
+		want[k] = 0
+	}
+	require.Equal(t, want, c.snapshot(nil))
+	// unnamed types share "rx." and so on, as on master; only 4-7 and 14-15 can arrive in a 4-bit field
+	require.Equal(t, int64(256-len(ptp.MessageTypeToString)), want["rx."])
 }
 
-func TestSyncMapInt64Copy(t *testing.T) {
-	s := syncMapInt64{}
-	s.init()
+func TestCountersSnapshot(t *testing.T) {
+	var c Counters
+	c.SendWorkers = make([]SendWorkerCounters, 2)
+	c.RXDrops = make([]atomic.Int64, 2)
+	c.Subscriptions[ptp.MessageAnnounce].Store(1)
+	c.TX[ptp.MessageSync].Store(2)
+	c.RXSignalingGrant[ptp.MessageDelayResp].Store(3)
+	c.RXSignalingCancel[ptp.MessageSync].Store(1)
+	c.SendWorkers[1].Queue.Store(4)
+	c.UTCOffsetSec.Store(1)
+	c.ClockAccuracy.Store(42)
+	c.ClockClass.Store(6)
+	c.Drain.Store(1)
+	c.Reload.Store(2)
+	c.TXTSMissing.Store(5)
+	c.MinMaxCF.Store(6969)
+	c.RXDrops[0].Store(60)
+	c.RXDrops[1].Store(9)
 
-	s.store(1, 1)
-	require.Equal(t, int64(1), s.load(1))
+	m := c.snapshot(nil)
+	require.Equal(t, map[string]int64{
+		"subscriptions.announce":        1,
+		"tx.sync":                       2,
+		"rx.signaling.grant.delay_resp": 3,
+		"rx.signaling.cancel.sync":      1,
+		"worker.1.queue":                4,
+		"utcoffset_sec":                 1,
+		"clockaccuracy":                 42,
+		"clockclass":                    6,
+		"drain":                         1,
+		"reload":                        2,
+		"txts.missing":                  5,
+		"min_max_cf":                    6969,
+		"rxdrops":                       69,
+	}, m)
 
-	dst := syncMapInt64{}
-	dst.init()
-
-	s.copy(&dst)
-	require.Equal(t, s.m, dst.m)
-	require.Equal(t, int64(1), dst.load(1))
-}
-
-func TestSyncMapInt64Counters(t *testing.T) {
-	c := counters{}
-	c.init(1)
-
-	c.subscriptions.store(1, 1)
-	c.rx.store(1, 1)
-	c.tx.store(1, 1)
-	c.rxSignalingGrant.store(1, 1)
-	c.txSignalingCancel.store(1, 1)
-	c.workerQueue.store(1, 1)
-	c.workerSubs.store(1, 1)
-	c.txtsattempts.store(1, 1)
-	c.utcoffsetSec = 1
-	c.clockaccuracy = 1
-	c.clockclass = 1
-	c.drain = 1
-	c.reload = 1
-	c.txtsMissing = 5
-	c.minMaxCF = 6969
-	c.rxDrops.store(0, 11)
-
-	require.Equal(t, int64(1), c.subscriptions.load(1))
-	require.Equal(t, int64(1), c.rx.load(1))
-	require.Equal(t, int64(1), c.tx.load(1))
-	require.Equal(t, int64(1), c.rxSignalingGrant.load(1))
-	require.Equal(t, int64(1), c.txSignalingCancel.load(1))
-	require.Equal(t, int64(1), c.workerQueue.load(1))
-	require.Equal(t, int64(1), c.workerSubs.load(1))
-	require.Equal(t, int64(1), c.txtsattempts.load(1))
-	require.Equal(t, int64(1), c.utcoffsetSec)
-	require.Equal(t, int64(1), c.clockaccuracy)
-	require.Equal(t, int64(1), c.clockclass)
-	require.Equal(t, int64(1), c.drain)
-	require.Equal(t, int64(1), c.reload)
-	require.Equal(t, int64(5), c.txtsMissing)
-	require.Equal(t, int64(6969), c.minMaxCF)
-	require.Equal(t, int64(11), c.rxDrops.load(0))
-
-	c.reset()
-
-	require.Equal(t, int64(0), c.subscriptions.load(1))
-	require.Equal(t, int64(0), c.rx.load(1))
-	require.Equal(t, int64(0), c.tx.load(1))
-	require.Equal(t, int64(0), c.rxSignalingGrant.load(1))
-	require.Equal(t, int64(0), c.txSignalingCancel.load(1))
-	require.Equal(t, int64(0), c.workerQueue.load(1))
-	require.Equal(t, int64(0), c.workerSubs.load(1))
-	require.Equal(t, int64(0), c.txtsattempts.load(1))
-	require.Equal(t, int64(0), c.utcoffsetSec)
-	require.Equal(t, int64(0), c.clockaccuracy)
-	require.Equal(t, int64(0), c.clockclass)
-	require.Equal(t, int64(0), c.drain)
-	require.Equal(t, int64(0), c.reload)
-	require.Equal(t, int64(0), c.txtsMissing)
-	require.Equal(t, int64(0), c.minMaxCF)
-	require.Equal(t, int64(0), c.rxDrops.load(0))
-}
-
-func TestCountersToMap(t *testing.T) {
-	c := counters{}
-	c.init(1)
-
-	c.subscriptions.store(int(ptp.MessageAnnounce), 1)
-	c.tx.store(int(ptp.MessageSync), 2)
-	c.rxSignalingGrant.store(int(ptp.MessageDelayResp), 3)
-	c.rxSignalingCancel.store(int(ptp.MessageSync), 1)
-	c.utcoffsetSec = 1
-	c.clockaccuracy = 42
-	c.clockclass = 6
-	c.drain = 1
-	c.reload = 2
-	c.txtsMissing = 5
-	c.minMaxCF = 6969
-	c.rxDrops.store(0, 69)
-
-	result := c.toMap()
-
-	expectedMap := make(map[string]int64)
-	expectedMap["subscriptions.announce"] = 1
-	expectedMap["tx.sync"] = 2
-	expectedMap["rx.signaling.grant.delay_resp"] = 3
-	expectedMap["rx.signaling.cancel.sync"] = 1
-	expectedMap["utcoffset_sec"] = 1
-	expectedMap["clockaccuracy"] = 42
-	expectedMap["clockclass"] = 6
-	expectedMap["drain"] = 1
-	expectedMap["reload"] = 2
-	expectedMap["txts.missing"] = 5
-	expectedMap["min_max_cf"] = 6969
-	expectedMap["rxdrops"] = 69
-
-	require.Equal(t, expectedMap, result)
+	// a metric seen once stays reported; socket drops are cumulative in the kernel, the rest restarts
+	m = c.snapshot(m)
+	require.Equal(t, map[string]int64{
+		"subscriptions.announce":        0,
+		"tx.sync":                       0,
+		"rx.signaling.grant.delay_resp": 0,
+		"rx.signaling.cancel.sync":      0,
+		"worker.1.queue":                0,
+		"utcoffset_sec":                 0,
+		"clockaccuracy":                 0,
+		"clockclass":                    0,
+		"drain":                         0,
+		"reload":                        0,
+		"txts.missing":                  0,
+		"min_max_cf":                    0,
+		"rxdrops":                       69,
+	}, m)
 }

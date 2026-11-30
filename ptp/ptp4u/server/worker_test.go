@@ -39,7 +39,7 @@ func TestWorkerQueue(t *testing.T) {
 		},
 	}
 
-	st := stats.NewJSONStats(1)
+	st := stats.NewJSONStats(1, 1)
 	go st.Start(0)
 	time.Sleep(time.Millisecond)
 	q := make(chan *SubscriptionClient)
@@ -97,7 +97,7 @@ func sendWorkerDelayReq(tb testing.TB) (*sendWorker, *SubscriptionClient, int) {
 			QueueSize:     10,
 		},
 	}
-	w := newSendWorker(0, c, stats.NewJSONStats(1))
+	w := newSendWorker(0, c, stats.NewJSONStats(1, 1))
 	done := make(chan struct{})
 	go func() {
 		w.Start()
@@ -220,7 +220,7 @@ func TestInventoryClients(t *testing.T) {
 		},
 	}
 
-	st := stats.NewJSONStats(1)
+	st := stats.NewJSONStats(1, 1)
 	go st.Start(0)
 	time.Sleep(10 * time.Millisecond)
 

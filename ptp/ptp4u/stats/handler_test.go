@@ -28,7 +28,7 @@ import (
 )
 
 func TestSnapshotDuringHandleRequest(t *testing.T) {
-	js := NewJSONStats(1)
+	js := NewJSONStats(1, 1)
 	const iterations = 20000
 
 	// The writer sets drain and clockclass together, so every published report
