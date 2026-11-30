@@ -110,6 +110,8 @@ int fbclock_data_section_index(uint32_t source) {
 #define FBCLOCK_CLOCKDATA_SIZE sizeof(fbclock_clockdata)
 #define FBCLOCK_CLOCKDATA_V2_SIZE sizeof(fbclock_clockdata_v2)
 #define FBCLOCK_MAX_READ_TRIES 1000
+// How long a read keeps retrying a write in progress before it gives up.
+#define FBCLOCK_MAX_READ_WAIT_NS 1000000ULL
 #define NANOSECONDS_IN_SECONDS 1000000000ULL
 // Smear window in seconds. v2 shared memory carries only the start, so the
 // client rebuilds the end from this; keep it equal to leapDurationS in
@@ -199,6 +201,21 @@ static uint64_t fbclock_monotonic_ns(void) {
   struct timespec ts = {0};
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return ts.tv_sec * NANOSECONDS_IN_SECONDS + ts.tv_nsec;
+}
+
+// After a round that met a write: sleeps and returns non-zero to try again, or
+// 0 once FBCLOCK_MAX_READ_WAIT_NS has passed since the first call.
+static int fbclock_seq_read_wait(uint64_t* _Nonnull deadline_ns) {
+  uint64_t now_ns = fbclock_monotonic_ns();
+  if (!*deadline_ns) {
+    *deadline_ns = now_ns + FBCLOCK_MAX_READ_WAIT_NS;
+  } else if (now_ns >= *deadline_ns) {
+    return 0;
+  }
+  // Shortest possible sleep. Linux stretches it to about 50 us to batch wakeups
+  // ("timer slack"), so the deadline, not the sleep count, limits the wait.
+  usleep(1);
+  return 1;
 }
 
 // fbclock_section_store writes one section's data under its seqlock. A single
@@ -310,37 +327,40 @@ static int fbclock_section_load(
     return FBCLOCK_E_NO_DATA;
   }
   int met_write = 0;
-  for (int i = 0; i < FBCLOCK_MAX_READ_TRIES; i++) {
-    uint64_t seq = fbclock_seq_read_begin(&section->seq);
-    if (!seq) { // 0 value means uninitialized
-      if (fail_fast_if_uninitialized) {
-        return FBCLOCK_E_NO_DATA;
+  uint64_t deadline_ns = 0;
+  do {
+    for (int i = 0; i < FBCLOCK_MAX_READ_TRIES; i++) {
+      uint64_t seq = fbclock_seq_read_begin(&section->seq);
+      if (!seq) { // 0 value means uninitialized
+        if (fail_fast_if_uninitialized) {
+          return FBCLOCK_E_NO_DATA;
+        }
+        usleep(1);
+        continue;
       }
-      usleep(1);
-      continue;
-    }
-    if (seq & 1) {
+      if (seq & 1) {
+        met_write = 1;
+        continue;
+      }
+      *data = section->data;
+      if (!fbclock_seq_read_retry(&section->seq, seq)) {
+        if (met_write) {
+          atomic_fetch_add_explicit(
+              &fbclock_reads()->retried, 1, memory_order_relaxed);
+        }
+        fbclock_debug_print("reading clock data took %d tries\n", i + 1);
+        return FBCLOCK_E_NO_ERROR;
+      }
       met_write = 1;
-      continue;
     }
-    *data = section->data;
-    if (!fbclock_seq_read_retry(&section->seq, seq)) {
-      if (met_write) {
-        atomic_fetch_add_explicit(
-            &fbclock_reads()->retried, 1, memory_order_relaxed);
-      }
-      fbclock_debug_print("reading clock data took %d tries\n", i + 1);
-      return FBCLOCK_E_NO_ERROR;
-    }
-    met_write = 1;
-  }
+  } while (met_write && fbclock_seq_read_wait(&deadline_ns));
   if (met_write) {
     fbclock_read_counts* reads = fbclock_reads();
     atomic_fetch_add_explicit(&reads->retried, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&reads->gave_up, 1, memory_order_relaxed);
   }
   fbclock_debug_print(
-      "failed to read clock data after %d tries\n", FBCLOCK_MAX_READ_TRIES);
+      "failed to read clock data after %llu ns\n", FBCLOCK_MAX_READ_WAIT_NS);
   return FBCLOCK_E_CRC_MISMATCH;
 }
 
@@ -373,20 +393,23 @@ void fbclock_data_section_store(
 int fbclock_data_section_load(
     const fbclock_data_section* _Nonnull section,
     fbclock_data_clock* _Nonnull clock) {
-  for (int i = 0; i < FBCLOCK_MAX_READ_TRIES; i++) {
-    uint64_t seq = fbclock_seq_read_begin(&section->seq);
-    if (!seq) {
-      return FBCLOCK_E_NO_DATA;
+  uint64_t deadline_ns = 0;
+  do {
+    for (int i = 0; i < FBCLOCK_MAX_READ_TRIES; i++) {
+      uint64_t seq = fbclock_seq_read_begin(&section->seq);
+      if (!seq) {
+        return FBCLOCK_E_NO_DATA;
+      }
+      if (seq & 1) {
+        continue;
+      }
+      fbclock_data_clock copy = section->clock;
+      if (!fbclock_seq_read_retry(&section->seq, seq)) {
+        *clock = copy;
+        return FBCLOCK_E_NO_ERROR;
+      }
     }
-    if (seq & 1) {
-      continue;
-    }
-    fbclock_data_clock copy = section->clock;
-    if (!fbclock_seq_read_retry(&section->seq, seq)) {
-      *clock = copy;
-      return FBCLOCK_E_NO_ERROR;
-    }
-  }
+  } while (fbclock_seq_read_wait(&deadline_ns));
   return FBCLOCK_E_CRC_MISMATCH;
 }
 

@@ -306,8 +306,8 @@ int fbclock_clockdata_load_data_realtime(
 void fbclock_data_section_store(
     fbclock_data_section* _Nonnull section,
     const fbclock_data_clock* _Nonnull clock);
-// NO_DATA if never written (seq 0); CRC_MISMATCH if every try saw a write.
-// clock is written only on success.
+// NO_DATA if never written (seq 0); CRC_MISMATCH if tries kept seeing a write
+// for 1 ms. clock is written only on success.
 int fbclock_data_section_load(
     const fbclock_data_section* _Nonnull section,
     fbclock_data_clock* _Nonnull clock);

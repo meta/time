@@ -31,6 +31,7 @@ limitations under the License.
 #include <iterator>
 #include <new>
 #include <string>
+#include <thread>
 
 #include "../fbclock.h"
 
@@ -211,6 +212,44 @@ TEST_F(FBClockDataTest, UninitializedAndBusySectionsAreRefused) {
   atomic_store(&writer->seq, 3);
   EXPECT_EQ(fbclock_data_section_load(reader, &copy), FBCLOCK_E_CRC_MISMATCH);
   EXPECT_EQ(memcmp(&copy, &untouched, sizeof(copy)), 0);
+}
+
+// A write that never ends keeps the read trying for 1 ms first.
+TEST_F(FBClockDataTest, LoadGivesUpOnAWriteAfter1ms) {
+  auto* writer = sectionOf(writer_, FBCLOCK_SOURCE_PTP);
+  auto* reader = sectionOf(reader_, FBCLOCK_SOURCE_PTP);
+  atomic_store(&writer->seq, 3);
+  fbclock_data_clock copy = {};
+
+  const auto start = SteadyClock::now();
+  EXPECT_EQ(fbclock_data_section_load(reader, &copy), FBCLOCK_E_CRC_MISMATCH);
+  EXPECT_GE(SteadyClock::now() - start, std::chrono::milliseconds(1));
+}
+
+// A write that ends about 200 us in, while the read waits. A busy CPU can hold
+// the writer past the read's 1 ms, so it tries until one read gets through.
+TEST_F(FBClockDataTest, LoadWaitsForAWriteThatEnds) {
+  auto* writer = sectionOf(writer_, FBCLOCK_SOURCE_PTP);
+  auto* reader = sectionOf(reader_, FBCLOCK_SOURCE_PTP);
+  const auto value = clockFor(1);
+  writer->clock = value;
+  const auto until = deadline();
+  bool read = false;
+  while (!read && SteadyClock::now() < until) {
+    atomic_store(&writer->seq, 3);
+    std::thread ender([writer] {
+      // Spins so the write ends on time instead of after timer slack.
+      const auto end = SteadyClock::now() + std::chrono::microseconds(200);
+      while (SteadyClock::now() < end) {
+      }
+      atomic_store(&writer->seq, 4);
+    });
+    fbclock_data_clock copy = {};
+    read = fbclock_data_section_load(reader, &copy) == FBCLOCK_E_NO_ERROR &&
+        memcmp(&copy, &value, sizeof(copy)) == 0;
+    ender.join();
+  }
+  EXPECT_TRUE(read);
 }
 
 TEST_F(FBClockDataTest, SequenceWrapNeverPublishesZero) {

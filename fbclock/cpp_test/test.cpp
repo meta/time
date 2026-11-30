@@ -282,6 +282,49 @@ TEST(fbclockTest, test_read_stats_count_a_read_that_gives_up) {
   EXPECT_EQ(after.gave_up, before.gave_up + 1);
 }
 
+// The same write that never ends keeps the read trying for 1 ms first.
+TEST(fbclockTest, test_read_gives_up_on_a_write_after_1ms) {
+  fbclock_shmdata_v2 shmp = {};
+  atomic_store(&shmp.primary.seq, 3);
+  fbclock_clockdata_v2 data = {};
+
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(
+      fbclock_clockdata_load_data_v2(&shmp, &data), FBCLOCK_E_CRC_MISMATCH);
+  EXPECT_GE(
+      std::chrono::steady_clock::now() - start, std::chrono::milliseconds(1));
+}
+
+// A write that ends about 200 us in, while the read waits. A busy CPU can hold
+// the writer past the read's 1 ms, so it tries until one read waits it out.
+TEST(fbclockTest, test_read_waits_for_a_write_that_ends) {
+  fbclock_shmdata_v2 shmp = {};
+  shmp.primary.data.ingress_time_ns = 1;
+  const auto until =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  bool waited_and_read = false;
+  while (!waited_and_read && std::chrono::steady_clock::now() < until) {
+    atomic_store(&shmp.primary.seq, 3);
+    std::thread writer([&shmp] {
+      // Spins so the write ends on time instead of after timer slack.
+      const auto end =
+          std::chrono::steady_clock::now() + std::chrono::microseconds(200);
+      while (std::chrono::steady_clock::now() < end) {
+      }
+      atomic_store(&shmp.primary.seq, 4);
+    });
+    fbclock_clockdata_v2 data = {};
+    const auto before = fbclock_get_read_stats();
+    const int rc = fbclock_clockdata_load_data_v2(&shmp, &data);
+    const auto after = fbclock_get_read_stats();
+    writer.join();
+    // Met the write, then read the data once it ended.
+    waited_and_read = rc == FBCLOCK_E_NO_ERROR && data.ingress_time_ns == 1 &&
+        after.retried == before.retried + 1 && after.gave_up == before.gave_up;
+  }
+  EXPECT_TRUE(waited_and_read);
+}
+
 // Reads racing a writer that stores back to back meet a write sooner or later.
 TEST(fbclockTest, test_read_stats_count_a_read_that_retries) {
   char path[] = "/tmp/fbclock_testXXXXXX";
