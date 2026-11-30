@@ -236,10 +236,11 @@ func TestPPSClockSyncServoLockedSuccess(t *testing.T) {
 	)
 
 	// Act
-	err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
+	state, err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
 
 	// Assert
 	require.NoError(t, err)
+	require.Equal(t, servo.StateLocked, state)
 }
 
 func TestPPSClockSyncServoLockedFailure(t *testing.T) {
@@ -257,7 +258,7 @@ func TestPPSClockSyncServoLockedFailure(t *testing.T) {
 	)
 
 	// Act
-	err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
+	_, err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
 
 	// Assert
 	require.Error(t, err)
@@ -278,10 +279,11 @@ func TestPPSClockSyncServoJumpSuccess(t *testing.T) {
 	)
 
 	// Act
-	err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075894000, 23312), mockDeviceController)
+	state, err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075894000, 23312), mockDeviceController)
 
 	// Assert
 	require.NoError(t, err)
+	require.Equal(t, servo.StateJump, state)
 }
 
 func TestPPSClockSyncServoJumpFailure(t *testing.T) {
@@ -298,7 +300,7 @@ func TestPPSClockSyncServoJumpFailure(t *testing.T) {
 	)
 
 	// Act
-	err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
+	_, err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
 
 	// Assert
 	require.Error(t, err)
@@ -316,10 +318,11 @@ func TestPPSClockSyncServoInit(t *testing.T) {
 	)
 
 	// Act
-	err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
+	state, err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
 
 	// Assert
 	require.NoError(t, err)
+	require.Equal(t, servo.StateInit, state)
 }
 
 func TestPPSClockSyncInvalidPPSEvent(t *testing.T) {
@@ -330,7 +333,7 @@ func TestPPSClockSyncInvalidPPSEvent(t *testing.T) {
 	mockDeviceController.EXPECT().Time().Return(time.Unix(1075896002, 23313), nil)
 
 	// Act
-	err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
+	_, err := PPSClockSync(servoMock, ppsSourceTimestamp, time.Unix(1075896000, 23312), mockDeviceController)
 
 	// Assert
 	require.Error(t, err)

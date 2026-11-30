@@ -66,19 +66,22 @@ func printOscillatord(status *oscillatord.Status) {
 	fmt.Printf("\toffset: %dns\n", status.Clock.Offset)
 }
 
-func oscillatordRun(address string, jsonOut bool) error {
-	timeout := 1 * time.Second
-	conn, err := net.Dial("tcp", address)
+func oscillatordStatus(address string, timeout time.Duration) (*oscillatord.Status, error) {
+	deadline := time.Now().Add(timeout)
+	conn, err := (&net.Dialer{Deadline: deadline}).Dial("tcp", address)
 	if err != nil {
-		return fmt.Errorf("connecting to oscillatord: %w", err)
+		return nil, fmt.Errorf("connecting to oscillatord: %w", err)
 	}
 	defer conn.Close()
-	deadline := time.Now().Add(timeout)
 	if err = conn.SetDeadline(deadline); err != nil {
-		return fmt.Errorf("setting connection deadline: %w", err)
+		return nil, fmt.Errorf("setting connection deadline: %w", err)
 	}
 
-	status, err := oscillatord.ReadStatus(conn)
+	return oscillatord.ReadStatus(conn)
+}
+
+func oscillatordRun(address string, jsonOut bool) error {
+	status, err := oscillatordStatus(address, time.Second)
 	if err != nil {
 		return err
 	}

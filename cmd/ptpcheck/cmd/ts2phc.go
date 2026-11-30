@@ -18,11 +18,15 @@ package cmd
 
 import (
 	"fmt"
+	"net"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/facebook/time/cmd/ptpcheck/metrics"
+	"github.com/facebook/time/oscillatord"
 	"github.com/facebook/time/phc"
+	ptp "github.com/facebook/time/ptp/protocol"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -39,6 +43,8 @@ var (
 	stepThresholdTS2PHCFlag time.Duration
 	monitoringPort          uint
 )
+
+const oscillatordTimeout = 200 * time.Millisecond
 
 func init() {
 	RootCmd.AddCommand(ts2phcCmd)
@@ -73,32 +79,62 @@ func ts2phcRun(srcDevicePath string, dstDeviceName string, interval time.Duratio
 		return fmt.Errorf("error getting servo: %w", err)
 	}
 
+	oscillatordAddress := net.JoinHostPort("127.0.0.1", fmt.Sprint(oscillatord.MonitoringPort))
+	var cardQuality atomic.Pointer[ptp.ClockQuality]
+	go func() { // off the sync loop, which must not wait on oscillatord
+		for t := time.NewTicker(interval); ; <-t.C {
+			quality := timeCardQuality(oscillatordAddress)
+			cardQuality.Store(&quality)
+		}
+	}()
 	lastTick := time.Now()
 	log.Debug("Starting sync loop")
 	for {
 		ppsEventTime, err := ppsSink.PollPPSSink()
 		if err != nil {
 			log.Errorf("Error polling PPS Sink: %v", err)
+			metricsHandler.ObserveSyncError(srcDevicePath, err)
 			continue
 		}
 		log.Debugf("PPS event at %+v", ppsEventTime.UnixNano())
 		srcTimestamp, err := ppsSource.Timestamp()
 		if err != nil {
 			log.Errorf("Error getting source timestamp: %v", err)
+			metricsHandler.ObserveSyncError(srcDevicePath, err)
 			continue
 		}
 		log.Debugf("PPS Src Timestamp: %+v", srcTimestamp.UnixNano())
 		now := time.Now()
 		log.Debugf("Tick took %vms sys time to call sync", now.Sub(lastTick).Milliseconds())
 		lastTick = now
-		if err = phc.PPSClockSync(pi, srcTimestamp, ppsEventTime, dstDevice); err != nil {
+		offset := ppsEventTime.Sub(srcTimestamp)
+		metricsHandler.ObserveOffset(float64(offset))
+		servoState, err := phc.PPSClockSync(pi, srcTimestamp, ppsEventTime, dstDevice)
+		if err != nil {
 			log.Errorf("Error syncing PHC: %v", err)
+			metricsHandler.ObserveSyncError(srcDevicePath, err)
+			continue
 		}
-		go func() {
-			offset := ppsEventTime.Sub(srcTimestamp)
-			metricsHandler.ObserveOffset(float64(offset))
-		}()
+		quality := ptp.ClockQuality{ClockAccuracy: ptp.ClockAccuracyUnknown}
+		if q := cardQuality.Load(); q != nil {
+			quality = *q
+		}
+		metricsHandler.ObserveSync(srcDevicePath, quality, ppsEventTime, offset, servoState)
 	}
+}
+
+// timeCardQuality is the time card's quality from oscillatord: its UTC error while locked to GNSS, unknown otherwise
+func timeCardQuality(oscillatordAddress string) ptp.ClockQuality {
+	status, err := oscillatordStatus(oscillatordAddress, oscillatordTimeout)
+	if err != nil {
+		log.Errorf("Error reading time card status: %v", err)
+		return ptp.ClockQuality{ClockAccuracy: ptp.ClockAccuracyUnknown}
+	}
+	quality := ptp.ClockQuality{ClockClass: ptp.ClockClass(status.Clock.Class), ClockAccuracy: ptp.ClockAccuracyUnknown}
+	if status.Clock.Class == oscillatord.ClockClassLock {
+		quality.ClockAccuracy = ptp.ClockAccuracyFromOffset(status.Clock.Offset.Abs() + status.GNSS.TimeAccuracy)
+	}
+	return quality
 }
 
 func getPPSSourceFromPath(srcDevicePath string, pinIndex uint) (*phc.PPSSource, error) {

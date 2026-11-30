@@ -19,12 +19,17 @@ package metrics
 import (
 	"container/list"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	ptp "github.com/facebook/time/ptp/protocol"
+	"github.com/facebook/time/ptp/sptp/stats"
+	"github.com/facebook/time/servo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -153,6 +158,82 @@ func TestServeHTTPDuringObserveOffset(t *testing.T) {
 	require.Equal(t, float64(observed.Load()), result["offset.ns"])
 	require.Equal(t, float64(observed.Load()), result["offset.max.60"])
 	require.Positive(t, result["last_update"])
+}
+
+func TestServeGMStats(t *testing.T) {
+	handler := &Handler{}
+	server := httptest.NewServer(http.HandlerFunc(handler.serveGMStats))
+	defer server.Close()
+
+	got, err := stats.FetchStats(server.URL)
+	require.NoError(t, err)
+	require.Equal(t, stats.Stats{}, got)
+
+	ingress := time.Unix(1794847000, 123)
+	handler.ObserveOffset(-30)
+	handler.ObserveOffset(4)
+	source := ptp.ClockQuality{ClockClass: ptp.ClockClass6, ClockAccuracy: ptp.ClockAccuracyNanosecond25}
+	handler.ObserveSync("/dev/ptp1", source, ingress, 4, servo.StateLocked)
+	got, err = stats.FetchStats(server.URL)
+	require.NoError(t, err)
+	require.Equal(t, stats.Stats{{
+		GMAddress:    "/dev/ptp1",
+		ClockQuality: ptp.ClockQuality{ClockClass: ptp.ClockClass6, ClockAccuracy: ptp.ClockAccuracyNanosecond100},
+		GMPresent:    1,
+		IngressTime:  ingress.UnixNano(),
+		Offset:       4,
+		Selected:     true,
+		ServoState:   int(servo.StateLocked),
+	}}, got)
+
+	handler.ObserveSyncError("/dev/ptp1", errors.New("no event when polling sink"))
+	got, err = stats.FetchStats(server.URL)
+	require.NoError(t, err)
+	require.Equal(t, stats.Stats{{GMAddress: "/dev/ptp1", Error: "no event when polling sink"}}, got)
+}
+
+func TestObserveSyncQuality(t *testing.T) {
+	tests := []struct {
+		name     string
+		source   ptp.ClockQuality
+		offset   float64
+		expected ptp.ClockAccuracy
+	}{
+		{
+			name:     "Locked source rates a closely tracking sync",
+			source:   ptp.ClockQuality{ClockClass: ptp.ClockClass6, ClockAccuracy: ptp.ClockAccuracyNanosecond100},
+			offset:   4,
+			expected: ptp.ClockAccuracyNanosecond100,
+		},
+		{
+			name:     "Holdover source",
+			source:   ptp.ClockQuality{ClockClass: ptp.ClockClass7, ClockAccuracy: ptp.ClockAccuracyMicrosecond1},
+			offset:   4,
+			expected: ptp.ClockAccuracyMicrosecond1,
+		},
+		{
+			name:     "Unknown source",
+			source:   ptp.ClockQuality{ClockAccuracy: ptp.ClockAccuracyUnknown},
+			offset:   4,
+			expected: ptp.ClockAccuracyUnknown,
+		},
+		{
+			name:     "Tracking worse than the source",
+			source:   ptp.ClockQuality{ClockClass: ptp.ClockClass6, ClockAccuracy: ptp.ClockAccuracyNanosecond100},
+			offset:   -300,
+			expected: ptp.ClockAccuracyMicrosecond1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &Handler{}
+			handler.ObserveOffset(tt.offset)
+			handler.ObserveSync("/dev/ptp1", tt.source, time.Unix(1794847000, 0), time.Duration(tt.offset), servo.StateLocked)
+			got := handler.gm.Load().ClockQuality
+			require.Equal(t, tt.source.ClockClass, got.ClockClass)
+			require.Equal(t, tt.expected, got.ClockAccuracy)
+		})
+	}
 }
 
 // repeatNumber creates a slice with the given number repeated repetitionCount times

@@ -247,13 +247,14 @@ func validatePPSEvent(eventTimestamp time.Time, dstDevice DeviceController) erro
 	return nil
 }
 
-// PPSClockSync adjusts the frequency of the destination device based on the PPS from the ppsSource
-func PPSClockSync(pi ServoController, srcTimestamp time.Time, dstEventTimestamp time.Time, dstDevice DeviceController) error {
+// PPSClockSync adjusts the frequency of the destination device based on the PPS from the ppsSource.
+// It returns the servo state of this sample, which can differ from what the servo reports after it.
+func PPSClockSync(pi ServoController, srcTimestamp time.Time, dstEventTimestamp time.Time, dstDevice DeviceController) (servo.State, error) {
 	phcOffset := dstEventTimestamp.Sub(srcTimestamp)
 
 	err := validatePPSEvent(dstEventTimestamp, dstDevice)
 	if err != nil {
-		return fmt.Errorf("error validating event: %w", err)
+		return servo.StateInit, fmt.Errorf("error validating event: %w", err)
 	}
 	freqAdj, servoState := pi.Sample(int64(phcOffset), uint64(dstEventTimestamp.UnixNano())) // unix nano is never negative
 
@@ -263,23 +264,23 @@ func PPSClockSync(pi ServoController, srcTimestamp time.Time, dstEventTimestamp 
 	case servo.StateJump:
 		if err := dstDevice.AdjFreq(-freqAdj); err != nil {
 			pi.Unlock()
-			return fmt.Errorf("failed to adjust freq to %v: %w", -freqAdj, err)
+			return servoState, fmt.Errorf("failed to adjust freq to %v: %w", -freqAdj, err)
 		}
 		if err := dstDevice.Step(-phcOffset); err != nil {
 			pi.Unlock()
-			return fmt.Errorf("failed to step clock by %v: %w", -phcOffset, err)
+			return servoState, fmt.Errorf("failed to step clock by %v: %w", -phcOffset, err)
 		}
 	case servo.StateLocked:
 		if err := dstDevice.AdjFreq(-freqAdj); err != nil {
 			pi.Unlock()
-			return fmt.Errorf("failed to adjust freq to %v: %w", -freqAdj, err)
+			return servoState, fmt.Errorf("failed to adjust freq to %v: %w", -freqAdj, err)
 		}
 	case servo.StateInit:
-		return nil
+		return servoState, nil
 	default:
-		return fmt.Errorf("skipping clock update: servo state is %v", servoState)
+		return servoState, fmt.Errorf("skipping clock update: servo state is %v", servoState)
 	}
-	return nil
+	return servoState, nil
 }
 
 // PPSSinkFromDevice configures the targetDevice to be a PPS sink and report PPS timestamp events

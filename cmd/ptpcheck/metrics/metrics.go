@@ -23,8 +23,12 @@ import (
 	"math"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	ptp "github.com/facebook/time/ptp/protocol"
+	"github.com/facebook/time/ptp/sptp/stats"
+	"github.com/facebook/time/servo"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -35,6 +39,7 @@ type Handler struct {
 	lastUpdate  int64
 	offsets     *list.List
 	offsetsLock sync.Mutex
+	gm          atomic.Pointer[stats.Stat]
 }
 
 // maxSamples is the maximum samples considered for calculating min/max offset
@@ -49,6 +54,7 @@ func RunMetricsServer(monitoringPort uint, handler *Handler) error {
 		WriteTimeout: time.Second,
 	}
 	http.Handle("/metrics", handler)
+	http.HandleFunc("/", handler.serveGMStats) // sptp's stats path, read by fbclock -sptp
 	return server.ListenAndServe()
 }
 
@@ -79,8 +85,44 @@ func (h *Handler) ObserveOffset(offset float64) {
 	h.offsetsLock.Unlock()
 }
 
+// ObserveSync reports a sync on / as sptp reports its selected grandmaster, rated no better than the source's quality
+func (h *Handler) ObserveSync(
+	source string, quality ptp.ClockQuality, ingress time.Time, offset time.Duration, state servo.State,
+) {
+	h.offsetsLock.Lock()
+	tracking := ptp.ClockAccuracyFromOffset(time.Duration(h.maxOffset))
+	h.offsetsLock.Unlock()
+	quality.ClockAccuracy = max(quality.ClockAccuracy, tracking) // a higher ClockAccuracy is worse
+	h.gm.Store(&stats.Stat{
+		GMAddress:    source,
+		ClockQuality: quality,
+		GMPresent:    1,
+		IngressTime:  ingress.UnixNano(),
+		Offset:       float64(offset),
+		Selected:     true,
+		ServoState:   int(state),
+	})
+}
+
+// ObserveSyncError reports a failed sync on / as sptp reports a grandmaster that did not answer
+func (h *Handler) ObserveSyncError(source string, err error) {
+	h.gm.Store(&stats.Stat{GMAddress: source, Error: err.Error()})
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	js, err := json.Marshal(h.getMetrics())
+	writeJSON(w, h.getMetrics())
+}
+
+func (h *Handler) serveGMStats(w http.ResponseWriter, _ *http.Request) {
+	gms := stats.Stats{}
+	if gm := h.gm.Load(); gm != nil {
+		gms = append(gms, gm)
+	}
+	writeJSON(w, gms)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	js, err := json.Marshal(v)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
