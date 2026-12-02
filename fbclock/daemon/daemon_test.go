@@ -33,6 +33,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	ptp "github.com/facebook/time/ptp/protocol"
+	"github.com/facebook/time/servo"
 )
 
 type testLogger struct {
@@ -310,8 +311,9 @@ func TestDataPointSanityCheck(t *testing.T) {
 				PathDelayNS:       213.0,
 				FreqAdjustmentPPB: 0,
 				ClockAccuracyNS:   25.0,
+				ServoState:        int(servo.StateLocked),
 			},
-			wantErr: true,
+			wantErr: false,
 		},
 		{
 			name: "zero clock accuracy",
@@ -546,6 +548,8 @@ func TestDaemonDoWork(t *testing.T) {
 		require.Equal(t, int64(0), c["freq_adj_ppb.60.abs_max"])
 		require.Equal(t, int64(i+1), c["data_sanity_check_error"])
 	}
+	// nothing to hold over from yet, so the rejected samples publish a bound readers refuse
+	require.Equal(t, &fbclock.Data{ErrorBoundNS: math.MaxUint32}, s.state.getLastStoredData())
 	// good data
 	adj := 212131.0
 	for i := range 58 {
@@ -639,7 +643,7 @@ func TestDaemonDoWork(t *testing.T) {
 		IngressTimeNS:     0,
 		MasterOffsetNS:    0,
 		PathDelayNS:       0,
-		FreqAdjustmentPPB: 0,
+		FreqAdjustmentPPB: 212131,
 	}
 	phcTime = startTime + 63*time.Second
 
@@ -666,6 +670,60 @@ func TestDaemonDoWork(t *testing.T) {
 	require.Equal(t, want.IngressTimeNS, got.IngressTimeNS)
 	require.Equal(t, want.ErrorBoundNS, got.ErrorBoundNS)
 	require.InDelta(t, want.HoldoverMultiplierNS, got.HoldoverMultiplierNS, 0.001)
+
+	lastGood := s.state.getLastStoredData()
+
+	// a servo initializing after an sptp restart, stepping, filtering a spike or holding over: readers hold over
+	for _, state := range []servo.State{servo.StateInit, servo.StateJump, servo.StateFilter, servo.StateHoldover} {
+		d = &DataPoint{
+			IngressTimeNS:     int64(startTime + 64*time.Second),
+			MasterOffsetNS:    23.0,
+			PathDelayNS:       213.0,
+			FreqAdjustmentPPB: 212131,
+			ClockAccuracyNS:   25.0,
+			ServoState:        int(state),
+		}
+		phcTime = startTime + 65*time.Second
+		err = s.doWork(shm, d)
+		require.ErrorIs(t, err, errCorrectness)
+		require.Same(t, lastGood, s.state.getLastStoredData())
+		got, err = fbclock.ReadFBClockDataV1(shmpData)
+		require.NoError(t, err)
+		require.Equal(t, want.IngressTimeNS, got.IngressTimeNS)
+		require.Equal(t, want.ErrorBoundNS, got.ErrorBoundNS)
+	}
+}
+
+func TestDaemonDoWorkUnknownAccuracy(t *testing.T) {
+	const ingressTimeNS = 1647359186979431900
+	s := newTestDaemon(&Config{Interval: time.Second, RingSize: 30}, stats.NewStats())
+	s.getPHCTime = func() (time.Time, error) { return time.Unix(0, ingressTimeNS+int64(time.Microsecond)), nil }
+	shm, err := fbclock.OpenFBClockShmCustomVer(filepath.Join(t.TempDir(), "data_v1"), 1)
+	require.NoError(t, err)
+	defer shm.Close()
+
+	// a time card without GNSS: no sample is ever accepted, yet readers get a bound they refuse
+	d := &DataPoint{
+		IngressTimeNS:     ingressTimeNS,
+		MasterOffsetNS:    3,
+		FreqAdjustmentPPB: 212131,
+		ClockAccuracyNS:   float64(ptp.ClockAccuracyUnknown.Duration()),
+		ServoState:        int(servo.StateLocked),
+	}
+	require.ErrorIs(t, s.doWork(shm, d), errCorrectness)
+	want := &fbclock.Data{IngressTimeNS: ingressTimeNS, ErrorBoundNS: math.MaxUint32}
+	require.Equal(t, want, s.state.getLastStoredData())
+	shmp, err := fbclock.MmapShmpDataV1(shm.File.Fd())
+	require.NoError(t, err)
+	got, err := fbclock.ReadFBClockDataV1(shmp)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	// the refused record is nothing to hold over from, so the next rejected sample replaces it
+	d.IngressTimeNS += int64(time.Second)
+	require.ErrorIs(t, s.doWork(shm, d), errCorrectness)
+	want = &fbclock.Data{IngressTimeNS: d.IngressTimeNS, ErrorBoundNS: math.MaxUint32}
+	require.Equal(t, want, s.state.getLastStoredData())
 }
 
 func TestPublishRawDataPointGauges(t *testing.T) {
@@ -718,7 +776,7 @@ func TestPublishRawDataPointGauges(t *testing.T) {
 	}{
 		{"zero ingress time", zeroIngress, "ingress time is 0", measurement},
 		{"measured zero offset and path delay", measuredZeros, "", nil},
-		{"zero frequency adjustment", zeroFreq, "frequency adjustment is 0", []string{"freq_adj_ppb"}},
+		{"zero frequency adjustment", zeroFreq, "", nil},
 		{"zero clock accuracy", zeroAccuracy, "clock accuracy is 0", nil},
 		{"unlocked servo", unlocked, "servo state is 1, not locked", nil},
 		{"unknown clock accuracy", unknownAccuracy, "clock accuracy is unknown", nil},

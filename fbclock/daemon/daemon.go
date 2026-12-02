@@ -40,6 +40,7 @@ import (
 	"github.com/facebook/time/phc"
 	"github.com/facebook/time/ptp/linearizability"
 	ptp "github.com/facebook/time/ptp/protocol"
+	"github.com/facebook/time/servo"
 )
 
 const (
@@ -109,16 +110,13 @@ func (d *DataPoint) SanityCheck() error {
 	if d.IngressTimeNS == 0 {
 		return fmt.Errorf("ingress time is 0")
 	}
-	if d.FreqAdjustmentPPB == 0 {
-		return fmt.Errorf("frequency adjustment is 0")
-	}
 	if d.ClockAccuracyNS == 0 {
 		return fmt.Errorf("clock accuracy is 0")
 	}
 	if time.Duration(d.ClockAccuracyNS) >= ptp.ClockAccuracyUnknown.Duration() {
 		return fmt.Errorf("clock accuracy is unknown")
 	}
-	if !d.ServoStateUnavailable && d.ServoState != 2 { // servo.StateLocked
+	if !d.ServoStateUnavailable && d.ServoState != int(servo.StateLocked) {
 		return fmt.Errorf("servo state is %d, not locked", d.ServoState)
 	}
 	return nil
@@ -378,9 +376,7 @@ func (s *Daemon) publishRawDataPointGauges(data *DataPoint) {
 		s.stats.SetCounter("master_offset_ns", int64(data.MasterOffsetNS))
 		s.stats.SetCounter("path_delay_ns", int64(data.PathDelayNS))
 	}
-	if data.FreqAdjustmentPPB != 0 {
-		s.stats.SetCounter("freq_adj_ppb", int64(data.FreqAdjustmentPPB))
-	}
+	s.stats.SetCounter("freq_adj_ppb", int64(data.FreqAdjustmentPPB))
 	// Zero means the client has no usable accuracy bound for this tick.
 	s.stats.SetCounter("clock_accuracy_ns", int64(data.ClockAccuracyNS))
 }
@@ -448,6 +444,12 @@ func (s *Daemon) doWork(shm *fbclock.Shm, data *DataPoint) error {
 	}
 	// store everything in shared memory
 	d, err := s.calculateSHMData(data)
+	if errors.Is(err, errCorrectness) && s.state.lastBoundedData() == nil {
+		// nothing to hold over from yet: publish a bound readers refuse ("WOU is too big") instead of no shm at all
+		d = &fbclock.Data{IngressTimeNS: data.IngressTimeNS, ErrorBoundNS: math.MaxUint32}
+		s.state.setLastStoredData(d)
+		return errors.Join(err, fbclock.StoreFBClockDataV1(shm.File.Fd(), *d))
+	}
 	if err != nil {
 		if errors.Is(err, errNotEnoughData) {
 			log.Warning(err)
@@ -758,7 +760,7 @@ func (s *Daemon) pollChrony(fetcher *ChronyFetcher, sysNow time.Time) (*ntpSampl
 // unless chronyd follows a PHC refclock, the sample is fresh and the system clock is within chronyd's bound of its PHC.
 func (s *Daemon) chronyBoundOverPHC(t *chrony.Tracking, ingressTimeNS int64, refused error) (uint64, float64, error) {
 	const phcRefID = 0x504843 // "PHC": chronyd names a `refclock PHC` PHC0, PHC1 and so on
-	last := s.state.getLastStoredData()
+	last := s.state.lastBoundedData()
 	if last == nil || t.RefID>>8 != phcRefID {
 		return 0, 0, refused
 	}

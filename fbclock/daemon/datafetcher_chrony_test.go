@@ -261,6 +261,11 @@ func TestPollChrony(t *testing.T) {
 		require.ErrorIs(t, err, errCorrectness)
 		require.ErrorContains(t, err, "PHC error bound")
 	}
+
+	// a rejected PTP sample's record bounds nothing, so chronyd following the PHC stays refused
+	s.state.setLastStoredData(&fbclock.Data{IngressTimeNS: ptpIngressNS, ErrorBoundNS: math.MaxUint32})
+	_, err = s.pollChrony(&ChronyFetcher{address: fakeChronyd(t, refclockReply())}, ntpTestSysTime)
+	require.ErrorIs(t, err, errLocalReference)
 }
 
 func TestPopulateNTPDataV3(t *testing.T) {

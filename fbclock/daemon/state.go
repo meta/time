@@ -205,3 +205,12 @@ func (s *daemonState) getLastStoredData() *fbclock.Data {
 func (s *daemonState) setLastStoredData(d *fbclock.Data) {
 	s.lastStoredData.Store(d)
 }
+
+// lastBoundedData is the last stored record readers can hold over from: nil if none, or only a refused one, is stored.
+func (s *daemonState) lastBoundedData() *fbclock.Data {
+	d := s.lastStoredData.Load()
+	if d == nil || d.ErrorBoundNS >= math.MaxUint32 {
+		return nil
+	}
+	return d
+}
