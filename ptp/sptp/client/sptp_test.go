@@ -1458,3 +1458,49 @@ func TestStepClock(t *testing.T) {
 		require.NoError(t, p.stepClock(wrap))
 	})
 }
+
+// An event message that arrives without a timestamp, such as one sent to the peer delay group the daemon
+// joins, is dropped like an unstamped peer delay message instead of stopping the listener
+func TestRunListenerSkipsUnstampedEventMessage(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stranger := netip.MustParseAddrPort("[fe80::bad%2]:319")
+	syncBytes, err := ptp.Bytes(&ptp.SyncDelayReq{Header: ptp.Header{
+		SdoIDAndMsgType: ptp.NewSdoIDAndMsgType(ptp.MessageSync, 0),
+	}})
+	require.NoError(t, err)
+
+	served := make(chan struct{})
+	eventConn := NewMockUDPConnWithTS(ctrl)
+	eventConn.EXPECT().ConnFd().Return(0)
+	eventConn.EXPECT().ReadPacketBuf(gomock.Any(), gomock.Any()).DoAndReturn(func(buf, _ []byte) (int, int, netip.AddrPort, error) {
+		return copy(buf, syncBytes), 0, stranger, nil
+	})
+	eventConn.EXPECT().ReadPacketBuf(gomock.Any(), gomock.Any()).DoAndReturn(func(_, _ []byte) (int, int, netip.AddrPort, error) {
+		close(served)
+		<-ctx.Done()
+		return 0, 0, netip.AddrPort{}, ctx.Err()
+	}).AnyTimes()
+	eventConn.EXPECT().RXTimestamp(gomock.Any(), gomock.Any()).Return(time.Time{}, timestamp.ErrNoTimestamp)
+	genConn := NewMockUDPConnNoTS(ctrl)
+	genConn.EXPECT().ReadPacketBuf(gomock.Any()).DoAndReturn(func(_ []byte) (int, netip.Addr, error) {
+		<-ctx.Done()
+		return 0, netip.Addr{}, ctx.Err()
+	}).AnyTimes()
+	cfg := DefaultConfig()
+	cfg.Iface = "lo"
+	cfg.Servers = map[string]int{"fe80::a": 1}
+	p := &SPTP{cfg: cfg, stats: NewMockStatsServer(ctrl), eventConns: []UDPConnWithTS{eventConn}, genConn: genConn}
+	require.NoError(t, p.initClients())
+
+	done := make(chan error, 1)
+	go func() { done <- p.RunListener(ctx) }()
+	select {
+	case err := <-done:
+		t.Fatalf("one unstamped SYNC stopped the listener (sptp exits via log.Fatal): %v", err)
+	case <-served:
+	}
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+}
