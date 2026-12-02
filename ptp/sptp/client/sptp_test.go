@@ -1458,3 +1458,68 @@ func TestStepClock(t *testing.T) {
 		require.NoError(t, p.stepClock(wrap))
 	})
 }
+
+// An unstamped event message is dropped unless a configured server sent it: then the NIC stopped
+// stamping, and the listener must stop (sptp exits via log.Fatal)
+func TestRunListenerUnstampedEventMessage(t *testing.T) {
+	gm := netip.MustParseAddrPort("[fe80::a%2]:319")
+	stranger := netip.MustParseAddrPort("[fe80::bad%2]:319")
+	tests := []struct {
+		name    string
+		from    netip.AddrPort
+		msgType ptp.MessageType
+		fatal   bool
+	}{
+		{name: "UnknownSender", from: stranger, msgType: ptp.MessageSync},
+		{name: "PDelayFromServer", from: gm, msgType: ptp.MessagePDelayResp},
+		{name: "Server", from: gm, msgType: ptp.MessageSync, fatal: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			msg, err := ptp.Bytes(&ptp.SyncDelayReq{Header: ptp.Header{
+				SdoIDAndMsgType: ptp.NewSdoIDAndMsgType(tt.msgType, 0),
+			}})
+			require.NoError(t, err)
+
+			served := make(chan struct{})
+			eventConn := NewMockUDPConnWithTS(ctrl)
+			eventConn.EXPECT().ConnFd().Return(0)
+			eventConn.EXPECT().ReadPacketBuf(gomock.Any(), gomock.Any()).DoAndReturn(func(buf, _ []byte) (int, int, netip.AddrPort, error) {
+				return copy(buf, msg), 0, tt.from, nil
+			})
+			eventConn.EXPECT().ReadPacketBuf(gomock.Any(), gomock.Any()).DoAndReturn(func(_, _ []byte) (int, int, netip.AddrPort, error) {
+				close(served)
+				<-ctx.Done()
+				return 0, 0, netip.AddrPort{}, ctx.Err()
+			}).MaxTimes(1)
+			eventConn.EXPECT().RXTimestamp(gomock.Any(), gomock.Any()).Return(time.Time{}, timestamp.ErrNoTimestamp)
+			genConn := NewMockUDPConnNoTS(ctrl)
+			genConn.EXPECT().ReadPacketBuf(gomock.Any()).DoAndReturn(func(_ []byte) (int, netip.Addr, error) {
+				<-ctx.Done()
+				return 0, netip.Addr{}, ctx.Err()
+			}).AnyTimes()
+			cfg := DefaultConfig()
+			cfg.Iface = "lo"
+			cfg.Servers = map[string]int{"fe80::a": 1}
+			p := &SPTP{cfg: cfg, stats: NewMockStatsServer(ctrl), eventConns: []UDPConnWithTS{eventConn}, genConn: genConn}
+			require.NoError(t, p.initClients())
+
+			done := make(chan error, 1)
+			go func() { done <- p.RunListener(ctx) }()
+			if tt.fatal {
+				require.ErrorIs(t, <-done, timestamp.ErrNoTimestamp)
+				return
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("an unstamped %s stopped the listener: %v", tt.msgType, err)
+			case <-served:
+			}
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+		})
+	}
+}

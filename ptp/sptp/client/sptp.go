@@ -527,8 +527,9 @@ func (p *SPTP) RunListener(ctx context.Context) error {
 					var rxtx time.Time
 					if msgType.IsEvent() {
 						if rxtx, err = econn.RXTimestamp(oob, boob); err != nil {
-							// anything sent to the pdelay group arrives unstamped
-							if errors.Is(err, timestamp.ErrNoTimestamp) && msgType.IsPDelay() {
+							// anything sent to the pdelay group arrives unstamped, and so can anything from a
+							// stranger; a configured server's message must be stamped, or the NIC stopped stamping
+							if errors.Is(err, timestamp.ErrNoTimestamp) && (msgType.IsPDelay() || p.clients[ip] == nil) {
 								log.Warningf("received %s without timestamp, skipping: %v", msgType, err)
 								continue
 							}
