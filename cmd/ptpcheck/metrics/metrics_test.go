@@ -18,12 +18,9 @@ package metrics
 
 import (
 	"container/list"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,22 +29,6 @@ import (
 	"github.com/facebook/time/servo"
 	"github.com/stretchr/testify/require"
 )
-
-const concurrentScrapes = 20000
-
-func TestGetMetrics(t *testing.T) {
-	handler := &Handler{
-		maxOffset:  -20.0,
-		lastOffset: -5.0,
-		lastUpdate: 1710000000,
-	}
-	metrics := handler.getMetrics()
-	require.Equal(t, map[string]float64{
-		"offset.ns":     -5.0,
-		"offset.max.60": -20.0,
-		"last_update":   1710000000.0,
-	}, metrics)
-}
 
 func TestObserveOffset(t *testing.T) {
 	tests := []struct {
@@ -88,7 +69,6 @@ func TestObserveOffset(t *testing.T) {
 			}
 			handler.ObserveOffset(tt.observedOffset)
 			require.Equal(t, tt.expectedMax, handler.maxOffset)
-			require.Equal(t, tt.observedOffset, handler.lastOffset)
 		})
 	}
 }
@@ -96,68 +76,7 @@ func TestObserveOffset(t *testing.T) {
 func TestObserveOffsetOnZeroValueHandler(t *testing.T) {
 	handler := &Handler{}
 	require.NotPanics(t, func() { handler.ObserveOffset(42.0) })
-	require.Equal(t, 42.0, handler.getMetrics()["offset.ns"])
-}
-
-func TestServeHTTPDuringObserveOffset(t *testing.T) {
-	handler := &Handler{}
-
-	// Each offset outgrows the whole window before it, so ObserveOffset always leaves maxOffset == lastOffset.
-	var torn, malformed, observed atomic.Int64
-	var overlapped atomic.Bool
-	var scrapers, observer sync.WaitGroup
-	start, stop := make(chan struct{}), make(chan struct{})
-	observer.Go(func() {
-		<-start
-		for i := int64(1); ; i++ {
-			handler.ObserveOffset(float64(i))
-			observed.Store(i)
-			select {
-			case <-stop:
-				return
-			default:
-			}
-		}
-	})
-	for range 4 {
-		scrapers.Go(func() {
-			<-start
-			var prev float64
-			for range concurrentScrapes {
-				w := httptest.NewRecorder()
-				handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-				var served map[string]float64
-				if err := json.Unmarshal(w.Body.Bytes(), &served); err != nil {
-					malformed.Add(1)
-					continue
-				}
-				if served["offset.ns"] != served["offset.max.60"] {
-					torn.Add(1)
-				}
-				if prev != 0 && served["offset.ns"] != prev {
-					overlapped.Store(true)
-				}
-				prev = served["offset.ns"]
-			}
-		})
-	}
-	close(start)
-	scrapers.Wait()
-	close(stop)
-	observer.Wait()
-
-	require.Zero(t, malformed.Load(), "handler served a body that is not valid JSON")
-	require.Zero(t, torn.Load(), "served offset.ns and offset.max.60 from different updates")
-	require.True(t, overlapped.Load(), "no scrape saw the offset change, so ServeHTTP never overlapped ObserveOffset")
-
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	require.Equal(t, http.StatusOK, w.Code)
-	var result map[string]float64
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
-	require.Equal(t, float64(observed.Load()), result["offset.ns"])
-	require.Equal(t, float64(observed.Load()), result["offset.max.60"])
-	require.Positive(t, result["last_update"])
+	require.Equal(t, 42.0, handler.maxOffset)
 }
 
 func TestServeGMStats(t *testing.T) {

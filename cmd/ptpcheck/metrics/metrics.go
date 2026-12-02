@@ -35,8 +35,6 @@ import (
 // Handler is a handler for a metrics endpoint
 type Handler struct {
 	maxOffset   float64
-	lastOffset  float64
-	lastUpdate  int64
 	offsets     *list.List
 	offsetsLock sync.Mutex
 	gm          atomic.Pointer[stats.Stat]
@@ -47,18 +45,17 @@ const maxSamples = 60
 
 // RunMetricsServer starts a metrics server on the given port
 func RunMetricsServer(monitoringPort uint, handler *Handler) error {
-	log.Infof("Starting HTTP JSON metrics server - query at localhost:%d/metrics", monitoringPort)
+	log.Infof("Starting HTTP JSON sptp stats server - query at localhost:%d/", monitoringPort)
 	server := &http.Server{
 		Addr:         fmt.Sprintf(":%d", monitoringPort),
 		ReadTimeout:  time.Second,
 		WriteTimeout: time.Second,
 	}
-	http.Handle("/metrics", handler)
 	http.HandleFunc("/", handler.serveGMStats) // sptp's stats path, read by fbclock -sptp
 	return server.ListenAndServe()
 }
 
-// ObserveOffset sets the value of the ts2phc offset metrics
+// ObserveOffset adds a sample to the window ObserveSync rates tracking accuracy from
 func (h *Handler) ObserveOffset(offset float64) {
 	h.offsetsLock.Lock()
 	if h.offsets == nil {
@@ -80,8 +77,6 @@ func (h *Handler) ObserveOffset(offset float64) {
 		}
 	}
 	h.maxOffset = maxOffset
-	h.lastOffset = offset
-	h.lastUpdate = time.Now().Unix()
 	h.offsetsLock.Unlock()
 }
 
@@ -109,10 +104,6 @@ func (h *Handler) ObserveSyncError(source string, err error) {
 	h.gm.Store(&stats.Stat{GMAddress: source, Error: err.Error()})
 }
 
-func (h *Handler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, h.getMetrics())
-}
-
 func (h *Handler) serveGMStats(w http.ResponseWriter, _ *http.Request) {
 	gms := stats.Stats{}
 	if gm := h.gm.Load(); gm != nil {
@@ -130,16 +121,5 @@ func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	if _, err = w.Write(js); err != nil {
 		log.Errorf("Failed to reply to metrics request %v", err)
-	}
-}
-
-func (h *Handler) getMetrics() map[string]float64 {
-	h.offsetsLock.Lock()
-	defer h.offsetsLock.Unlock()
-	return map[string]float64{
-		"offset.ns": h.lastOffset,
-		// .60 reflects the maxSamples window the peak is computed over.
-		"offset.max.60": h.maxOffset,
-		"last_update":   float64(h.lastUpdate),
 	}
 }
