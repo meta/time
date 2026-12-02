@@ -29,6 +29,9 @@ import (
 	yaml "gopkg.in/yaml.v2"
 )
 
+// DefaultMonitoringPort is the port sptp serves its stats on
+const DefaultMonitoringPort = 4269
+
 // LookupNetIP returns netip.Addr from addr string, which can be either IP or hostname
 func LookupNetIP(addr string) (netip.Addr, error) {
 	ip, err := netip.ParseAddr(addr)
@@ -144,7 +147,7 @@ type Config struct {
 func DefaultConfig() *Config {
 	return &Config{
 		Iface:                    "eth0",
-		MonitoringPort:           4269,
+		MonitoringPort:           DefaultMonitoringPort,
 		MonitoringHost:           "::1",
 		Interval:                 time.Second,
 		DSCP:                     0,
