@@ -18,14 +18,19 @@ package server
 
 import (
 	"context"
+	"math"
 	"net"
 	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	ptp "github.com/facebook/time/ptp/protocol"
 	"github.com/facebook/time/ptp/ptp4u/stats"
 	"github.com/facebook/time/timestamp"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -86,7 +91,8 @@ func TestWorkerQueue(t *testing.T) {
 	require.Equal(t, 0, len(w.signalingQueue))
 }
 
-func sendWorkerDelayReq(tb testing.TB) (*sendWorker, *SubscriptionClient, int) {
+// startSendWorker starts a software-stamping worker on loopback, returns it, a client socket and its subscription
+func startSendWorker(tb testing.TB, st ptp.MessageType) (*sendWorker, *SubscriptionClient, int) {
 	tb.Helper()
 	c := &Config{
 		clockIdentity: ptp.ClockIdentity(1234),
@@ -96,6 +102,7 @@ func sendWorkerDelayReq(tb testing.TB) (*sendWorker, *SubscriptionClient, int) {
 			IP:            net.ParseIP("127.0.0.1"),
 			QueueSize:     10,
 		},
+		DynamicConfig: DynamicConfig{UTCOffset: 37 * time.Second},
 	}
 	w := newSendWorker(0, c, stats.NewJSONStats(1, 1))
 	done := make(chan struct{})
@@ -109,24 +116,156 @@ func sendWorkerDelayReq(tb testing.TB) (*sendWorker, *SubscriptionClient, int) {
 		<-done
 	})
 
+	// reads block with no timeout like the server's, so the kernel restarts reads that signals interrupt
 	clientFD := loopbackSocket(tb)
 	tb.Cleanup(func() { unix.Close(clientFD) })
 	clientSA, err := unix.Getsockname(clientFD)
 	require.NoError(tb, err)
 	clientAddr := timestamp.SockaddrToAddrPort(clientSA)
-	sc := NewSubscriptionClient(w.queue, w.signalingQueue, clientAddr, clientAddr, ptp.MessageDelayReq, c, time.Second,
+	sc := NewSubscriptionClient(w.queue, w.signalingQueue, clientAddr, clientAddr, st, c, time.Second,
 		time.Now().Add(time.Hour))
+	return w, sc, clientFD
+}
+
+// sendAndAwait queues sc and fails fast unless the worker sends its n-th st, so reads after it never block
+func sendAndAwait(tb testing.TB, w *sendWorker, sc *SubscriptionClient, st ptp.MessageType, n int64) {
+	tb.Helper()
+	w.queue <- sc
+	js := w.stats.(*stats.JSONStats)
+	require.Eventually(tb, func() bool { return js.TX[st].Load() == n }, time.Second, time.Millisecond,
+		"the worker must send the %s", st)
+}
+
+// sendWorkerDelayReq returns a worker that already answered one DELAY_REQ, failing fast if it cannot send
+func sendWorkerDelayReq(tb testing.TB) (*sendWorker, *SubscriptionClient, int) {
+	tb.Helper()
+	w, sc, clientFD := startSendWorker(tb, ptp.MessageDelayReq)
+	sendAndAwait(tb, w, sc, ptp.MessageAnnounce, 1)
+	buf := make([]byte, timestamp.PayloadSizeBytes)
+	for range 2 { // sync, announce
+		_, err := unix.Read(clientFD, buf)
+		require.NoError(tb, err)
+	}
+	return w, sc, clientFD
+}
+
+// TestSendWorkerTwoStep checks the message after a Sync carries the TX timestamp tagged with the Sync's sequence ID
+func TestSendWorkerTwoStep(t *testing.T) {
+	for _, st := range []ptp.MessageType{ptp.MessageSync, ptp.MessageDelayReq} {
+		t.Run(st.String(), func(t *testing.T) {
+			w, sc, clientFD := startSendWorker(t, st)
+			js := w.stats.(*stats.JSONStats)
+			offset := w.config.UTCOffset
+			buf := make([]byte, timestamp.PayloadSizeBytes)
+			// the kernel tags an untagged send with the socket's send count, which these never match
+			seqs := []uint16{1000, 1001, 1002}
+			second := ptp.MessageFollowUp
+			if st == ptp.MessageDelayReq {
+				seqs = []uint16{1000, 7, math.MaxUint16}
+				second = ptp.MessageAnnounce
+			}
+			sc.sequenceID = seqs[0]
+			for i, seq := range seqs {
+				if st == ptp.MessageDelayReq {
+					sc.UpdateSyncDelayReq(time.Now(), seq)
+					sc.UpdateAnnounceDelayReq(0, seq)
+				}
+				before := time.Now()
+				sendAndAwait(t, w, sc, second, int64(i+1))
+
+				n, err := unix.Read(clientFD, buf)
+				require.NoError(t, err)
+				sync := &ptp.SyncDelayReq{}
+				require.NoError(t, ptp.FromBytes(buf[:n], sync))
+				require.Equal(t, ptp.MessageSync, sync.MessageType())
+				require.Equal(t, seq, sync.SequenceID)
+
+				n, err = unix.Read(clientFD, buf)
+				require.NoError(t, err)
+				var hdr *ptp.Header
+				var txTS time.Time
+				if st == ptp.MessageSync {
+					followup := &ptp.FollowUp{}
+					require.NoError(t, ptp.FromBytes(buf[:n], followup))
+					hdr, txTS = &followup.Header, followup.PreciseOriginTimestamp.Time()
+				} else {
+					announce := &ptp.Announce{}
+					require.NoError(t, ptp.FromBytes(buf[:n], announce))
+					hdr, txTS = &announce.Header, announce.OriginTimestamp.Time()
+				}
+				require.Equal(t, second, hdr.MessageType())
+				require.Equal(t, seq, hdr.SequenceID)
+				require.WithinRange(t, txTS, before.Add(offset), time.Now().Add(offset),
+					"software TX timestamps go out in TAI")
+			}
+			require.Zero(t, js.TXTSMissing.Load())
+			require.Equal(t, int64(len(seqs)), js.TX[ptp.MessageSync].Load())
+		})
+	}
+}
+
+// TestSendWorkerFailedSync checks a Sync that cannot be sent, or whose TX timestamp never comes, is logged and
+// answered no further, and the worker goes on to serve the next client
+func TestSendWorkerFailedSync(t *testing.T) {
+	orig := timestamp.AttemptsTXTS
+	t.Cleanup(func() { timestamp.AttemptsTXTS = orig })
+	hooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(hooks) })
+	logs := logtest.NewGlobal()
+
+	w, sc, clientFD := startSendWorker(t, ptp.MessageDelayReq)
+	js := w.stats.(*stats.JSONStats)
 	buf := make([]byte, timestamp.PayloadSizeBytes)
 
-	// software timestamps reject SCM_TS_OPT_ID, so the first request only flips the worker to the fallback path.
-	// Reads block with no timeout like the server's, so the kernel restarts reads that signals interrupt.
+	// sendmsg rejects an IPv6 destination on the worker's IPv4 socket
+	v6 := netip.MustParseAddrPort("[::1]:9")
+	unsendable := NewSubscriptionClient(w.queue, w.signalingQueue, v6, v6, ptp.MessageDelayReq, w.config, time.Second,
+		time.Now().Add(time.Hour))
+	// with no attempts left the Sync that does go out is never matched with its TX timestamp
+	timestamp.AttemptsTXTS = 0
+	sc.UpdateSyncDelayReq(time.Now(), 1)
+	w.queue <- unsendable
 	w.queue <- sc
-	w.queue <- sc
-	_, err = unix.Read(clientFD, buf) // sync
-	require.NoError(tb, err)
-	_, err = unix.Read(clientFD, buf) // announce
-	require.NoError(tb, err)
-	return w, sc, clientFD
+	require.Eventually(t, func() bool { return js.TXTSMissing.Load() == 1 }, time.Second, time.Millisecond)
+	timestamp.AttemptsTXTS = orig
+
+	sc.UpdateSyncDelayReq(time.Now(), 2)
+	sc.UpdateAnnounceDelayReq(0, 2)
+	before := time.Now()
+	sendAndAwait(t, w, sc, ptp.MessageAnnounce, 1)
+
+	got := make([]ptp.Header, 0, 3)
+	announce := &ptp.Announce{}
+	for range 3 {
+		n, err := unix.Read(clientFD, buf)
+		require.NoError(t, err)
+		h := ptp.Header{}
+		require.NoError(t, ptp.FromBytes(buf[:n], &h))
+		got = append(got, h)
+		if h.MessageType() == ptp.MessageAnnounce {
+			require.NoError(t, ptp.FromBytes(buf[:n], announce))
+		}
+	}
+	require.Equal(t, []ptp.MessageType{ptp.MessageSync, ptp.MessageSync, ptp.MessageAnnounce},
+		[]ptp.MessageType{got[0].MessageType(), got[1].MessageType(), got[2].MessageType()},
+		"the Sync without a TX timestamp gets no Announce")
+	require.Equal(t, []uint16{1, 2, 2}, []uint16{got[0].SequenceID, got[1].SequenceID, got[2].SequenceID})
+	offset := w.config.UTCOffset
+	require.WithinRange(t, announce.OriginTimestamp.Time(), before.Add(offset), time.Now().Add(offset),
+		"the first Sync's TX timestamp, still queued, must not be taken for the second's")
+	require.Equal(t, int64(2), js.TX[ptp.MessageSync].Load(), "the unsendable Sync must not count as sent")
+	require.Equal(t, int64(1), js.TXTSMissing.Load())
+
+	var warnings []string
+	for _, e := range logs.AllEntries() {
+		if e.Level == log.WarnLevel {
+			warnings = append(warnings, e.Message)
+		}
+	}
+	for _, prefix := range []string{"sending sync: ", "reading sync TX timestamp: "} {
+		require.True(t, slices.ContainsFunc(warnings, func(m string) bool { return strings.HasPrefix(m, prefix) }),
+			"no warning starting with %q in %q", prefix, warnings)
+	}
 }
 
 func BenchmarkSendWorkerDelayReq(b *testing.B) {

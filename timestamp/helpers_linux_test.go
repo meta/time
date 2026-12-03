@@ -33,10 +33,7 @@ func txTimestampSocket(tb testing.TB) (int, unix.Sockaddr) {
 	require.NoError(tb, err)
 	tb.Cleanup(func() { unix.Close(fd) })
 	require.NoError(tb, unix.Bind(fd, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
-	flags := unix.SOF_TIMESTAMPING_TX_SOFTWARE | unix.SOF_TIMESTAMPING_SOFTWARE |
-		unix.SOF_TIMESTAMPING_OPT_ID | unix.SOF_TIMESTAMPING_OPT_TSONLY
-	require.NoError(tb, unix.SetsockoptInt(fd, unix.SOL_SOCKET, timestamping, flags))
-	require.NoError(tb, unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SELECT_ERR_QUEUE, 1))
+	require.NoError(tb, EnableSWTimestamps(fd))
 	// sending to ourselves keeps the receive queue drained by the test, not the kernel
 	sa, err := unix.Getsockname(fd)
 	require.NoError(tb, err)

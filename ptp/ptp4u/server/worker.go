@@ -20,7 +20,6 @@ Package server implements simple Unicast PTP UDP server.
 package server
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -146,18 +145,14 @@ func (s *sendWorker) Start() {
 
 	// reusable buffers
 	buf := make([]byte, timestamp.PayloadSizeBytes)
-	oob := make([]byte, timestamp.ControlSizeBytes)
 
 	// TMP buffers
 	toob := make([]byte, timestamp.ControlSizeBytes)
 	soob := make([]byte, unix.CmsgSpace(timestamp.SizeofSeqID))
 	var dst timestamp.SockaddrBuf
 
-	olderKernel := false // kernels prior to 6.13 do not support SCM_TS_OPT_ID
-
 	var (
 		n            int
-		attempts     int
 		txTS         time.Time
 		c            *SubscriptionClient
 		ok           bool
@@ -180,47 +175,10 @@ func (s *sendWorker) Start() {
 					log.Errorf("Failed to generate the sync packet: %v", err)
 					continue
 				}
-				if olderKernel {
-					log.Debug("Sending sync")
-					err = unix.Sendto(eFd, buf[:n], 0, dst.Sockaddr(eaddr))
-					if err != nil {
-						log.Errorf("Failed to send the sync packet: %v", err)
-						continue
-					}
-					s.stats.IncTX(c.subscriptionType)
-					txTS, attempts, err = timestamp.ReadTXtimestampBuf(eFd, oob, toob)
-					s.stats.SetMaxTXTSAttempts(s.id, int64(attempts))
-					if err != nil {
-						log.Warningf("Failed to read TX timestamp: %v", err)
-						s.stats.IncTXTSMissing()
-						continue
-					}
-					if s.config.TimestampType != timestamp.HW {
-						txTS = txTS.Add(s.config.UTCOffset)
-					}
-				} else {
-					seqID := uint32(c.Sync().SequenceID)
-					log.Debug("Sending sync (SCM_TS_OPT_ID set)")
-					timestamp.SeqIDSocketControlMessage(seqID, soob)
-					err = unix.Sendmsg(eFd, buf[:n], soob, dst.Sockaddr(eaddr), 0)
-					if errors.Is(err, unix.EINVAL) {
-						// EINVAL means the kernel does not support SCM_TS_OPT_ID
-						// fallback to previous approach
-						olderKernel = true
-						log.Warningf("Failed to set SCM_TS_OPT_ID in Socket Control Message: %v", err)
-						continue
-					} else if err != nil {
-						log.Errorf("Failed to send sync packet: %v", err)
-						continue
-					}
-					s.stats.IncTX(c.subscriptionType)
-					txTS, attempts, err = timestamp.ReadTimeStampSeqIDBuf(eFd, toob, seqID)
-					s.stats.SetMaxTXTSAttempts(s.id, int64(attempts))
-					if err != nil {
-						log.Warningf("Failed to read TX timestamp: %v", err)
-						s.stats.IncTXTSMissing()
-						continue
-					}
+				txTS, err = s.sendSync(eFd, buf[:n], dst.Sockaddr(eaddr), c.Sync().SequenceID, soob, toob)
+				if err != nil {
+					log.Warning(err)
+					continue
 				}
 
 				// send followup
@@ -280,48 +238,10 @@ func (s *sendWorker) Start() {
 					log.Errorf("Failed to generate the sync packet: %v", err)
 					continue
 				}
-
-				if olderKernel {
-					log.Debug("Sending sync")
-					err = unix.Sendto(eFd, buf[:n], 0, dst.Sockaddr(eaddr))
-					if err != nil {
-						log.Errorf("Failed to send the sync packet: %v", err)
-						continue
-					}
-					s.stats.IncTX(ptp.MessageSync)
-					txTS, attempts, err = timestamp.ReadTXtimestampBuf(eFd, oob, toob)
-					s.stats.SetMaxTXTSAttempts(s.id, int64(attempts))
-					if err != nil {
-						log.Warningf("Failed to read TX timestamp: %v", err)
-						s.stats.IncTXTSMissing()
-						continue
-					}
-					if s.config.TimestampType != timestamp.HW {
-						txTS = txTS.Add(s.config.UTCOffset)
-					}
-				} else {
-					seqID := uint32(c.Sync().SequenceID)
-					log.Debug("Sending sync (SCM_TS_OPT_ID set)")
-					timestamp.SeqIDSocketControlMessage(seqID, soob)
-					err = unix.Sendmsg(eFd, buf[:n], soob, dst.Sockaddr(eaddr), 0)
-					if errors.Is(err, unix.EINVAL) {
-						// EINVAL means the kernel does not support SCM_TS_OPT_ID
-						// fallback to previous approach
-						olderKernel = true
-						log.Warningf("Failed to set SCM_TS_OPT_ID in Socket Control Message: %v", err)
-						continue
-					} else if err != nil {
-						log.Errorf("Failed to send sync packet: %v", err)
-						continue
-					}
-					s.stats.IncTX(ptp.MessageSync)
-					txTS, attempts, err = timestamp.ReadTimeStampSeqIDBuf(eFd, toob, seqID)
-					s.stats.SetMaxTXTSAttempts(s.id, int64(attempts))
-					if err != nil {
-						log.Warningf("Failed to read TX timestamp: %v", err)
-						s.stats.IncTXTSMissing()
-						continue
-					}
+				txTS, err = s.sendSync(eFd, buf[:n], dst.Sockaddr(eaddr), c.Sync().SequenceID, soob, toob)
+				if err != nil {
+					log.Warning(err)
+					continue
 				}
 				// send announce
 				c.UpdateAnnounceFollowUp(txTS)
@@ -367,6 +287,27 @@ func (s *sendWorker) Start() {
 			}
 		}
 	}
+}
+
+// sendSync sends the Sync tagged with its sequence ID and returns the TX timestamp the kernel tagged with it
+func (s *sendWorker) sendSync(eFd int, b []byte, to unix.Sockaddr, seq uint16, soob, toob []byte) (time.Time, error) {
+	log.Debug("Sending sync")
+	seqID := uint32(seq)
+	timestamp.SeqIDSocketControlMessage(seqID, soob)
+	if err := unix.Sendmsg(eFd, b, soob, to, 0); err != nil {
+		return time.Time{}, fmt.Errorf("sending sync: %w", err)
+	}
+	s.stats.IncTX(ptp.MessageSync)
+	txTS, attempts, err := timestamp.ReadTimeStampSeqIDBuf(eFd, toob, seqID)
+	s.stats.SetMaxTXTSAttempts(s.id, int64(attempts))
+	if err != nil {
+		s.stats.IncTXTSMissing()
+		return time.Time{}, fmt.Errorf("reading sync TX timestamp: %w", err)
+	}
+	if s.config.TimestampType != timestamp.HW {
+		txTS = txTS.Add(s.config.UTCOffset)
+	}
+	return txTS, nil
 }
 
 // FindSubscription retrieves an existing client

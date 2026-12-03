@@ -1,6 +1,9 @@
 # ptp4u
 Scalable PTPv2.1 two-step unicast server implementation
 
+## Requirements
+A kernel with `SCM_TS_OPT_ID` (Linux 6.13 or newer, or a backport): ptp4u matches each Sync to its TX timestamp with it.
+
 ## Run
 Default arguments are good for most of the cases.
 However, there is a lot of room for customisation:
