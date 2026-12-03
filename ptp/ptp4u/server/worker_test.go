@@ -111,7 +111,6 @@ func sendWorkerDelayReq(tb testing.TB) (*sendWorker, *SubscriptionClient, int) {
 
 	clientFD := loopbackSocket(tb)
 	tb.Cleanup(func() { unix.Close(clientFD) })
-	require.NoError(tb, unix.SetsockoptTimeval(clientFD, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Usec: 100000}))
 	clientSA, err := unix.Getsockname(clientFD)
 	require.NoError(tb, err)
 	clientAddr := timestamp.SockaddrToAddrPort(clientSA)
@@ -119,13 +118,13 @@ func sendWorkerDelayReq(tb testing.TB) (*sendWorker, *SubscriptionClient, int) {
 		time.Now().Add(time.Hour))
 	buf := make([]byte, timestamp.PayloadSizeBytes)
 
-	// software timestamps reject SCM_TS_OPT_ID, so the first request only flips the worker to the fallback path
-	require.Eventually(tb, func() bool {
-		w.queue <- sc
-		_, err := unix.Read(clientFD, buf)
-		return err == nil
-	}, time.Second, time.Millisecond)
-	_, err = unix.Read(clientFD, buf)
+	// software timestamps reject SCM_TS_OPT_ID, so the first request only flips the worker to the fallback path.
+	// Reads block with no timeout like the server's, so the kernel restarts reads that signals interrupt.
+	w.queue <- sc
+	w.queue <- sc
+	_, err = unix.Read(clientFD, buf) // sync
+	require.NoError(tb, err)
+	_, err = unix.Read(clientFD, buf) // announce
 	require.NoError(tb, err)
 	return w, sc, clientFD
 }
