@@ -79,6 +79,8 @@ type SPTP struct {
 	corrector asymmetry.Corrector
 
 	clockID ptp.ClockIdentity
+	// ifIndex is the interface index the sockets were bound to at startup, zero if unknown
+	ifIndex int
 	genConn UDPConnNoTS
 	// connections on port 319
 	// if parallel TX is enabled, there will be one connection per server, as TX timestamping happens per socket.
@@ -259,6 +261,7 @@ func (p *SPTP) init() error {
 		return err
 	}
 	p.clockID = cid
+	p.ifIndex = iface.Index
 
 	// only multicast pdelay needs this, so a routing gap must not stop the daemon:
 	// Ping fails closed per family instead
@@ -607,25 +610,34 @@ func (p *SPTP) handleExchangeError(addr netip.Addr, err error, tickDuration time
 
 // checkInterfaceDown checks if the network interface is down or has no carrier.
 // It queries the current interface state using net.InterfaceByName which returns
-// a fresh snapshot of the interface status from the kernel.
-func checkInterfaceDown(ifaceName string) error {
+// a fresh snapshot of the interface status from the kernel, returned when healthy.
+func checkInterfaceDown(ifaceName string) (*net.Interface, error) {
 	iface, err := net.InterfaceByName(ifaceName)
 	if err != nil {
-		return fmt.Errorf("interface not found: %w", err)
+		return nil, fmt.Errorf("interface not found: %w", err)
 	}
 
 	// Check IFF_UP flag (administratively up)
 	if iface.Flags&net.FlagUp == 0 {
-		return fmt.Errorf("administratively down (no UP flag)")
+		return nil, fmt.Errorf("administratively down (no UP flag)")
 	}
 
 	// Check IFF_RUNNING flag (has carrier/link)
 	// Running flag support: https://go-review.googlesource.com/c/go/+/413454
 	if iface.Flags&net.FlagRunning == 0 {
-		return fmt.Errorf("no carrier (NO-CARRIER, no RUNNING flag)")
+		return nil, fmt.Errorf("no carrier (NO-CARRIER, no RUNNING flag)")
 	}
 
 	// Interface appears healthy based on flags
+	return iface, nil
+}
+
+// checkInterfaceReregistered reports whether iface's index changed since the sockets were bound,
+// which leaves every send failing with ENETUNREACH
+func checkInterfaceReregistered(iface *net.Interface, boundIndex int) error {
+	if boundIndex != 0 && iface.Index != boundIndex {
+		return fmt.Errorf("interface %s re-registered (ifindex %d -> %d)", iface.Name, boundIndex, iface.Index)
+	}
 	return nil
 }
 
@@ -726,9 +738,11 @@ func (p *SPTP) processResults(results map[netip.Addr]*RunResult) error {
 		if gmsAvailable == 0 {
 			// If no GMs are available, check the interface status
 			log.Debugf("No GMs are available, checking interface %s status", p.cfg.Iface)
-			if ifaceErr := checkInterfaceDown(p.cfg.Iface); ifaceErr != nil {
+			if iface, ifaceErr := checkInterfaceDown(p.cfg.Iface); ifaceErr != nil {
 				log.Warningf("Interface %s is down: %v, entering holdover", p.cfg.Iface, ifaceErr)
 				p.isStalled = true
+			} else if err := checkInterfaceReregistered(iface, p.ifIndex); err != nil {
+				return fmt.Errorf("%w, exiting to rebind the sockets", err)
 			} else {
 				log.Debugf("Interface %s is healthy, errors are due to other issues", p.cfg.Iface)
 			}

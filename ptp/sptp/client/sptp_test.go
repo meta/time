@@ -1107,11 +1107,12 @@ func TestCheckInterfaceDown(t *testing.T) {
 	require.NotEqual(t, 0, iface.Flags&net.FlagRunning)
 
 	// Test checkInterfaceDown with loopback - should succeed
-	err = checkInterfaceDown("lo")
+	healthy, err := checkInterfaceDown("lo")
 	require.NoError(t, err)
+	require.Equal(t, iface.Index, healthy.Index)
 
 	// Test interface that doesn't exist - should fail
-	err = checkInterfaceDown("nonexistent_iface_xyz123")
+	_, err = checkInterfaceDown("nonexistent_iface_xyz123")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "interface not found")
 }
@@ -1166,6 +1167,58 @@ func TestProcessResultsInterfaceDown(t *testing.T) {
 	err := p.processResults(results)
 	require.NoError(t, err)
 	require.Equal(t, netip.Addr{}, p.bestGM)
+}
+
+func TestCheckInterfaceReregistered(t *testing.T) {
+	eth0 := &net.Interface{Name: "eth0", Index: 139}
+	testCases := []struct {
+		name       string
+		boundIndex int
+		wantErr    bool
+	}{
+		{name: "same index", boundIndex: 139},
+		{name: "re-registered", boundIndex: 7, wantErr: true},
+		{name: "index unknown", boundIndex: 0},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkInterfaceReregistered(eth0, tc.boundIndex)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "interface eth0 re-registered (ifindex 7 -> 139)")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestProcessResultsInterfaceReregistered(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockStatsServer := NewMockStatsServer(ctrl)
+
+	lo, err := net.InterfaceByName("lo")
+	require.NoError(t, err)
+	cfg := DefaultConfig()
+	cfg.Iface = "lo"
+	gm := netip.MustParseAddr("192.168.0.10")
+	p := &SPTP{
+		stats:      mockStatsServer,
+		cfg:        cfg,
+		ifIndex:    lo.Index + 1000,
+		priorities: map[netip.Addr]int{gm: 1},
+		backoff:    map[netip.Addr]*backoff{gm: newBackoff(BackoffConfig{})},
+	}
+	results := map[netip.Addr]*RunResult{
+		gm: {Server: gm, Error: fmt.Errorf("sendmsg: network is unreachable")},
+	}
+
+	mockStatsServer.EXPECT().SetGmsTotal(1)
+	mockStatsServer.EXPECT().SetGMStats(gomock.Any())
+
+	// the stale sockets can never send again, so sptp must exit to rebind them
+	err = p.processResults(results)
+	require.ErrorContains(t, err, "re-registered")
 }
 
 func TestHandlePDelayReqParseError(t *testing.T) {
