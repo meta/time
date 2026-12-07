@@ -18,6 +18,7 @@ package firmware
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -55,7 +56,11 @@ func (up CalnexUpgrader) ShouldUpgrade(target string, api *calnexAPI.API, fw FW,
 		return false, err
 	}
 	//remove major version 2.17.0 -> 17.0 as this is hadware revision related
-	calnexVersion, err := version.NewVersion(strings.ToLower(strings.SplitN(cv.Firmware, ".", 2)[1]))
+	_, minor, found := strings.Cut(cv.Firmware, ".")
+	if !found {
+		return false, fmt.Errorf("%s: firmware version %q has no hardware revision prefix", target, cv.Firmware)
+	}
+	calnexVersion, err := version.NewVersion(strings.ToLower(minor))
 	if err != nil {
 		return false, err
 	}

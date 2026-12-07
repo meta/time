@@ -76,6 +76,32 @@ func TestFirmware(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestShouldUpgradeVersionWithoutRevision(t *testing.T) {
+	dir := t.TempDir()
+	filepath := path.Join(dir, "sentinel_fw_v2.13.1.0.5583D-20210924.tar")
+	f, err := os.Create(filepath)
+	require.NoError(t, err)
+	f.Close()
+
+	fw, err := NewOSSFW(filepath)
+	require.NoError(t, err)
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintln(w, "{ \"firmware\": \"5583D-20210924\" }")
+	}))
+	defer ts.Close()
+
+	parsed, _ := url.Parse(ts.URL)
+	calnexAPI, err := api.NewAPI(parsed.Host, true, time.Second)
+	require.NoError(t, err)
+	calnexAPI.Client = ts.Client()
+
+	up := CalnexUpgrader{}
+	shouldUpgrade, err := up.ShouldUpgrade(parsed.Host, calnexAPI, fw, false)
+	require.EqualError(t, err, fmt.Sprintf(`%s: firmware version "5583D-20210924" has no hardware revision prefix`, parsed.Host))
+	require.False(t, shouldUpgrade)
+}
+
 func TestFirmwareForce(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "calnex")
 	require.NoError(t, err)
