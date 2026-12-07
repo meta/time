@@ -18,6 +18,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net"
 	"net/netip"
@@ -91,9 +92,28 @@ func TestWorkerQueue(t *testing.T) {
 	require.Equal(t, 0, len(w.signalingQueue))
 }
 
+// skipWithoutTSOptID skips on kernels before 6.13: their sendmsg rejects the SCM_TS_OPT_ID control message
+// every Sync carries with EINVAL, so the worker never sends one and the test could only time out
+func skipWithoutTSOptID(tb testing.TB) {
+	tb.Helper()
+	fd := loopbackSocket(tb)
+	defer unix.Close(fd)
+	require.NoError(tb, timestamp.EnableSWTimestamps(fd))
+	self, err := unix.Getsockname(fd)
+	require.NoError(tb, err)
+	soob := make([]byte, unix.CmsgSpace(timestamp.SizeofSeqID))
+	timestamp.SeqIDSocketControlMessage(0, soob)
+	err = unix.Sendmsg(fd, []byte{0}, soob, self, 0)
+	if errors.Is(err, unix.EINVAL) {
+		tb.Skip("kernel lacks SCM_TS_OPT_ID (Linux 6.13 or newer), which ptp4u needs to send a Sync")
+	}
+	require.NoError(tb, err)
+}
+
 // startSendWorker starts a software-stamping worker on loopback, returns it, a client socket and its subscription
 func startSendWorker(tb testing.TB, st ptp.MessageType) (*sendWorker, *SubscriptionClient, int) {
 	tb.Helper()
+	skipWithoutTSOptID(tb)
 	c := &Config{
 		clockIdentity: ptp.ClockIdentity(1234),
 		StaticConfig: StaticConfig{
