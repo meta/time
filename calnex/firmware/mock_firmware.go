@@ -27,9 +27,9 @@ type MockCalnexUpgrader struct {
 }
 
 // Firmware mock
-func (m *MockCalnexUpgrader) Firmware(target string, insecureTLS bool, fw FW, apply bool, force bool) error {
+func (m *MockCalnexUpgrader) Firmware(target string, insecureTLS bool, fw FW, apply bool, force bool) (bool, error) {
 	args := m.Called(target, insecureTLS, fw, apply, force)
-	return args.Error(0)
+	return args.Bool(0), args.Error(1)
 }
 
 // InProgress mock

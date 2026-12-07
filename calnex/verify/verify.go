@@ -28,24 +28,37 @@ type VF struct {
 	Checks []checks.Check
 }
 
+// CheckResult is the outcome of one health check. Err is nil when the check passed.
+type CheckResult struct {
+	Name string
+	Err  error
+}
+
 // Verify runs health checks and report diagnosis
 func Verify(ctx context.Context, target string, insecureTLS bool, verify *VF, apply bool) error {
+	_, err := RunChecks(ctx, target, insecureTLS, verify, apply)
+	return err
+}
+
+// RunChecks runs Verify's checks and returns each check's result in order. With apply, it remediates the
+// first failed check, stops there and returns the remediation error.
+func RunChecks(ctx context.Context, target string, insecureTLS bool, verify *VF, apply bool) ([]CheckResult, error) {
+	results := make([]CheckResult, 0, len(verify.Checks))
 	for _, c := range verify.Checks {
-		if err := c.Run(target, insecureTLS); err != nil {
-			log.Warningf("%s: %s check fail: %v", target, c.Name(), err)
-			if apply {
-				result, err := c.Remediate(ctx)
-				if result != "" {
-					log.Warningf("%s: %s", target, result)
-				}
-				if err != nil {
-					return err
-				}
-				break
-			}
-		} else {
+		err := c.Run(target, insecureTLS)
+		results = append(results, CheckResult{Name: c.Name(), Err: err})
+		if err == nil {
 			log.Debugf("%s: %s check pass", target, c.Name())
+			continue
+		}
+		log.Warningf("%s: %s check fail: %v", target, c.Name(), err)
+		if apply {
+			result, err := c.Remediate(ctx)
+			if result != "" {
+				log.Warningf("%s: %s", target, result)
+			}
+			return results, err
 		}
 	}
-	return nil
+	return results, nil
 }

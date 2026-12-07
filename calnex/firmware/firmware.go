@@ -19,6 +19,7 @@ package firmware
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +42,7 @@ type FW interface {
 
 // CalnexUpgraderInterface represents an upgradeable firmware
 type CalnexUpgraderInterface interface {
-	Firmware(target string, insecureTLS bool, fw FW, apply bool, force bool) error
+	Firmware(target string, insecureTLS bool, fw FW, apply bool, force bool) (bool, error)
 	InProgress(target string, api *calnexAPI.API) (bool, error)
 	ShouldUpgrade(target string, api *calnexAPI.API, fw FW, force bool) (bool, error)
 }
@@ -93,74 +94,72 @@ func (up CalnexUpgrader) InProgress(target string, api *calnexAPI.API) (bool, er
 	return false, nil
 }
 
-// Firmware checks target Calnex firmware version and upgrades if apply is specified
-// Returns err if there is a failure at any point in the process
-func (up CalnexUpgrader) Firmware(target string, insecureTLS bool, fw FW, apply bool, force bool) error {
+// Firmware checks target Calnex firmware version and upgrades if apply is specified.
+// It returns true only if it started an upgrade: false for a device that needs none, a dry run or an error.
+func (up CalnexUpgrader) Firmware(target string, insecureTLS bool, fw FW, apply bool, force bool) (bool, error) {
 	api, err := calnexAPI.NewAPI(target, insecureTLS, 4*time.Minute)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	shouldUpgrade, err := up.ShouldUpgrade(target, api, fw, force)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if !shouldUpgrade {
 		_, err := up.InProgress(target, api)
-		if err != nil {
-			return err
-		}
-		return nil
+		return false, err
 	}
 
 	if !apply {
 		log.Infof("%s: dry run. Not upgrading firmware", target)
-		return nil
+		return false, nil
 	}
 
 	status, err := api.FetchStatus()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if status.MeasurementActive {
 		log.Debugf("%s: stopping measurement", target)
 		// stop measurement
 		if err = api.StopMeasure(); err != nil {
-			return err
+			return false, err
 		}
 	}
 	log.Infof("%s: updating firmware", target)
 	p, err := fw.Path()
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = api.PushVersion(p)
-	if err != nil {
-		return err
+	if _, err = api.PushVersion(p); err != nil {
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
-// ParallelFirmwareUpgrade upgrades the provided list of devices in parallel
-// Returns a slice of errors, which contains an error for each device that failed to upgrade
-func ParallelFirmwareUpgrade(devices []string, insecureTLS bool, fw FW, ufw CalnexUpgraderInterface, apply bool, force bool) map[string]error {
+// ParallelFirmwareUpgrade upgrades the provided list of devices in parallel.
+// It returns the devices it started an upgrade on, sorted, and an error for each device that failed to upgrade.
+func ParallelFirmwareUpgrade(devices []string, insecureTLS bool, fw FW, ufw CalnexUpgraderInterface, apply bool, force bool) ([]string, map[string]error) {
 	var wg = sync.WaitGroup{}
+	started := []string{}
 	errors := make(map[string]error, len(devices))
-	errorMutex := sync.Mutex{}
-	for i := range len(devices) {
-		wg.Add(1)
-		device := devices[i]
-		go func(device string) {
-			defer wg.Done()
-			err := ufw.Firmware(device, insecureTLS, fw, apply, force)
+	mu := sync.Mutex{}
+	for _, device := range devices {
+		wg.Go(func() {
+			ok, err := ufw.Firmware(device, insecureTLS, fw, apply, force)
+			mu.Lock()
+			defer mu.Unlock()
 			if err != nil {
-				errorMutex.Lock()
 				errors[device] = err
-				errorMutex.Unlock()
 			}
-		}(device)
+			if ok {
+				started = append(started, device)
+			}
+		})
 	}
 	wg.Wait()
-	return errors
+	slices.Sort(started)
+	return started, errors
 }

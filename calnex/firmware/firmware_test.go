@@ -72,8 +72,13 @@ func TestFirmware(t *testing.T) {
 	calnexAPI.Client = ts.Client()
 
 	up := CalnexUpgrader{}
-	err = up.Firmware(parsed.Host, true, fw, true, false)
+	started, err := up.Firmware(parsed.Host, true, fw, false, false)
 	require.NoError(t, err)
+	require.False(t, started, "a dry run starts nothing")
+
+	started, err = up.Firmware(parsed.Host, true, fw, true, false)
+	require.NoError(t, err)
+	require.True(t, started)
 }
 
 func TestShouldUpgradeVersionWithoutRevision(t *testing.T) {
@@ -142,8 +147,9 @@ func TestFirmwareForce(t *testing.T) {
 	calnexAPI.Client = ts.Client()
 
 	up := CalnexUpgrader{}
-	err = up.Firmware(parsed.Host, true, fw, true, true)
+	started, err := up.Firmware(parsed.Host, true, fw, true, true)
 	require.NoError(t, err)
+	require.True(t, started)
 }
 
 func TestFirmwareInProgress(t *testing.T) {
@@ -186,21 +192,27 @@ func TestFirmwareInProgress(t *testing.T) {
 	calnexAPI.Client = ts.Client()
 
 	up := CalnexUpgrader{}
-	err = up.Firmware(parsed.Host, true, fw, true, false)
+	started, err := up.Firmware(parsed.Host, true, fw, true, false)
 	require.NoError(t, err)
+	require.False(t, started)
 }
 
 func TestParallelFirmwareUpgrade(t *testing.T) {
-	// Should call Firmware once per device and return errors for devices that fail
+	// Should call Firmware once per device, report the devices it started and the errors of those that failed
 	mockUpgrader := new(MockCalnexUpgrader)
-	mockUpgrader.On("Firmware", "device", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
-		Return(nil).Times(4)
+	mockUpgrader.On("Firmware", "device2", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(true, nil).Times(1)
+	mockUpgrader.On("Firmware", "device1", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(true, nil).Times(1)
+	mockUpgrader.On("Firmware", "current", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(false, nil).Times(1)
 	mockUpgrader.On("Firmware", "deviceError", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
-		Return(fmt.Errorf("error")).Times(1)
+		Return(false, fmt.Errorf("error")).Times(1)
 
-	errors := ParallelFirmwareUpgrade([]string{"device", "device", "device", "device", "deviceError"}, true, nil, mockUpgrader, true, false)
+	started, errors := ParallelFirmwareUpgrade([]string{"device2", "current", "device1", "deviceError"}, true, nil, mockUpgrader, true, false)
 
-	mockUpgrader.AssertNumberOfCalls(t, "Firmware", 5)
+	mockUpgrader.AssertNumberOfCalls(t, "Firmware", 4)
+	require.Equal(t, []string{"device1", "device2"}, started)
 	require.Len(t, errors, 1)
 	require.Equal(t, "error", errors["deviceError"].Error())
 }
@@ -208,10 +220,11 @@ func TestParallelFirmwareUpgrade(t *testing.T) {
 func TestParallelFirmwareUpgradeNoDevices(t *testing.T) {
 	mockUpgrader := new(MockCalnexUpgrader)
 
-	errors := ParallelFirmwareUpgrade([]string{}, true, nil, mockUpgrader, true, false)
+	started, errors := ParallelFirmwareUpgrade([]string{}, true, nil, mockUpgrader, true, false)
 
 	mockUpgrader.AssertNumberOfCalls(t, "Firmware", 0)
-	require.ElementsMatch(t, errors, map[string]error{})
+	require.Empty(t, started)
+	require.Empty(t, errors)
 }
 
 func TestRecoveryMode(t *testing.T) {
@@ -254,8 +267,9 @@ func TestRecoveryMode(t *testing.T) {
 	calnexAPI.Client = ts.Client()
 
 	up := CalnexUpgrader{}
-	err = up.Firmware(parsed.Host, true, fw, true, false)
+	started, err := up.Firmware(parsed.Host, true, fw, true, false)
 	require.NoError(t, err)
+	require.True(t, started, "recovery mode doesn't stop an upgrade of old firmware")
 }
 
 func TestInternalError(t *testing.T) {
@@ -301,6 +315,7 @@ func TestInternalError(t *testing.T) {
 	calnexAPI.Client = ts.Client()
 
 	up := CalnexUpgrader{}
-	err = up.Firmware(parsed.Host, true, fw, true, false)
+	started, err := up.Firmware(parsed.Host, true, fw, true, false)
 	require.Equal(t, api.ErrInternalError, err)
+	require.False(t, started)
 }
