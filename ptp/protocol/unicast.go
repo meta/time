@@ -73,7 +73,7 @@ func (p *Signaling) UnmarshalBinary(b []byte) error {
 	}
 
 	if p.SdoIDAndMsgType.MsgType() != MessageSignaling {
-		return fmt.Errorf("not a signaling message %v", b)
+		return fmt.Errorf("not a signaling message: %s, header %+v", p.SdoIDAndMsgType.MsgType(), p.Header)
 	}
 
 	p.TargetPortIdentity.ClockIdentity = ClockIdentity(binary.BigEndian.Uint64(b[headerSize:]))

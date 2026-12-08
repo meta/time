@@ -385,7 +385,7 @@ func (p *SPTP) handlePDelayReq(econn UDPConnWithTS, buf []byte, from netip.AddrP
 	var dst timestamp.SockaddrBuf
 	t3, err := econn.WriteToWithTS(respBytes, nil, dst.Sockaddr(from), seq)
 	if err != nil {
-		return fmt.Errorf("sending Pdelay_Resp: %w", err)
+		return fmt.Errorf("sending Pdelay_Resp to %s: %w", from, err)
 	}
 
 	log.Debugf("[pdelay-responder] sent Pdelay_Resp seq=%d, T3=%v", seq, t3)

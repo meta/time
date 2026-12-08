@@ -286,17 +286,18 @@ func (s *Server) handleEventMessages(eFD, rworker int) {
 	if err != nil {
 		log.Errorf("unable to find local ip: %v", err)
 	}
+	localAddr := timestamp.SockaddrToAddrPort(localSockAddr)
 	for {
 		bbuf, boob, eaddr, err := timestamp.ReadPacketWithCMsgAddrPort(eFD, buf, oob)
 		if err != nil {
-			log.Errorf("Failed to read packet on %s: %v", localSockAddr, err)
+			log.Errorf("Failed to read packet on %s: %v", localAddr, err)
 			continue
 		}
 
 		// Get the timestamp
 		rxTS, err := timestamp.ReadRXTimestamp(oob, boob)
 		if err != nil {
-			log.Errorf("Failed to read packet on %s: %v", localSockAddr, err)
+			log.Errorf("Failed to read packet on %s: %v", localAddr, err)
 			continue
 		}
 		drops := timestamp.ReadSocketDrops(oob, boob)
@@ -400,11 +401,12 @@ func (s *Server) handleGeneralMessages(gFd int) {
 	if err != nil {
 		log.Errorf("unable to find local ip: %v", err)
 	}
+	localAddr := timestamp.SockaddrToAddrPort(localSockAddr)
 
 	for {
 		bbuf, _, gaddr, err := timestamp.ReadPacketWithCMsgAddrPort(gFd, buf, nil)
 		if err != nil {
-			log.Errorf("Failed to read packet on %s: %v", localSockAddr, err)
+			log.Errorf("Failed to read packet on %s: %v", localAddr, err)
 			continue
 		}
 

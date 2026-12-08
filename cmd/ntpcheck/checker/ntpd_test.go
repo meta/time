@@ -147,6 +147,20 @@ func TestNTPCheckRun(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
+func TestNTPCheckServerStatsBadResponse(t *testing.T) {
+	check := &NTPCheck{
+		Client: &fakeNTPClient{outputs: []*control.NTPControlMsg{{
+			NTPControlMsgHead: control.NTPControlMsgHead{
+				VnMode: vnMode,
+				REMOp:  control.MakeREMOp(true, true, false, control.OpReadVariables),
+			},
+		}}},
+	}
+
+	_, err := check.ServerStats()
+	require.EqualError(t, err, `got bad 'server variables' response {VnMode:30 REMOp:194 Sequence:0 Status:0 AssociationID:0 Offset:0 Count:0}, data ""`)
+}
+
 func TestNTPCheckServerStats(t *testing.T) {
 	prepdOutputs := []*control.NTPControlMsg{
 		// read server variables

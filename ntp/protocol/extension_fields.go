@@ -133,6 +133,11 @@ func (ef ExtensionField) Encode() ([]byte, error) {
 	return MarshalExtensionFields([]ExtensionField{ef})
 }
 
+// String reports the type and body length, never the body: NTS bodies are binary
+func (ef ExtensionField) String() string {
+	return fmt.Sprintf("{%s, %d bytes}", ef.Type, len(ef.Body))
+}
+
 // String returns the IANA-registered name for known NTP extension field
 // types and "Unknown(0xXXXX)" otherwise. See RFC 8915 §5 and the IANA "NTP Extension
 // Field Types" registry.

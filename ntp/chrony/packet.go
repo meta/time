@@ -1390,10 +1390,11 @@ func decodePacket(response []byte) (ResponsePacket, error) {
 		if err = binary.Read(r, binary.BigEndian, data); err != nil {
 			return nil, err
 		}
-		Logger.Printf("response data: %+v", data)
+		name := newNTPSourceName(data)
+		Logger.Printf("response data: %+v", name)
 		return &ReplyNTPSourceName{
 			ReplyHead:     *head,
-			NTPSourceName: *newNTPSourceName(data),
+			NTPSourceName: *name,
 		}, nil
 	case RpyAuthData:
 		data := new(replyAuthDataContent)

@@ -1348,8 +1348,12 @@ func TestHandlePDelayReqRespSendError(t *testing.T) {
 	mockEventConn.EXPECT().WriteToWithTS(gomock.Any(), nil, addr, uint16(42)).Return(time.Time{}, fmt.Errorf("send error"))
 
 	err = p.handlePDelayReq(mockEventConn, reqBytes, from, rxts)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "sending Pdelay_Resp")
+	require.EqualError(t, err, "sending Pdelay_Resp to 192.168.0.10:319: send error")
+
+	fe80a := [16]byte{0xfe, 0x80, 15: 0x0a}
+	mockEventConn.EXPECT().WriteToWithTS(gomock.Any(), nil, &unix.SockaddrInet6{Addr: fe80a, Port: 319, ZoneId: 2}, uint16(42)).Return(time.Time{}, fmt.Errorf("send error"))
+	err = p.handlePDelayReq(mockEventConn, reqBytes, netip.MustParseAddrPort("[fe80::a%2]:319"), rxts)
+	require.EqualError(t, err, "sending Pdelay_Resp to [fe80::a%2]:319: send error")
 }
 
 func TestHandlePDelayReqFollowUpSendError(t *testing.T) {

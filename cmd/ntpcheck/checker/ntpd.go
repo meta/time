@@ -95,9 +95,7 @@ func (n *NTPCheck) Run() (*NTPCheckResult, error) {
 	log.Debugf("Response: %v", packet.IsResponse())
 	log.Debugf("Error: %v", packet.HasError())
 	log.Debugf("More: %v", packet.HasMore())
-	log.Debugf("Data: %v", packet.Data)
 	log.Debugf("Data: %v", len(packet.Data))
-	log.Debugf("Data string: '%s'", string(packet.Data))
 
 	sysStatus, err := packet.GetSystemStatus()
 	if err != nil {
@@ -175,7 +173,7 @@ func (n *NTPCheck) ServerStats() (*ServerStats, error) {
 	log.Debugf("Data string: '%s'", string(serverVars.Data))
 
 	if serverVars.HasError() || (len(serverVars.Data) <= 0) {
-		return nil, fmt.Errorf("got bad 'server variables' response %+v", serverVars)
+		return nil, fmt.Errorf("got bad 'server variables' response %+v, data %q", serverVars.NTPControlMsgHead, serverVars.Data)
 	}
 
 	serverStats, err := NewServerStatsFromNTP(serverVars)

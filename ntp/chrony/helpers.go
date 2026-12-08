@@ -76,7 +76,7 @@ func (ip *IPAddr) ToNetIP() net.IP {
 // String returns a human-readable representation of the IP address.
 // For IPAddrID family (unresolved addresses), it returns "ID#XXXXXXXXXX" format
 // similar to chronyc's output with the -a flag.
-func (ip *IPAddr) String() string {
+func (ip IPAddr) String() string {
 	switch ip.Family {
 	case IPAddrInet4:
 		return net.IP(ip.IP[:4]).String()

@@ -155,18 +155,14 @@ func (c *UDPConnTS) WriteToWithTS(b []byte, src, addr unix.Sockaddr, seq uint16)
 			// a pinned source can also make sendmsg return EINVAL, and reading that
 			// as missing SCM_TS_OPT_ID would drop seq-ID matching for every later send
 			if !errors.Is(err, unix.EINVAL) || src != nil {
-				return time.Time{}, fmt.Errorf("failed to send message to %v: %w", addr, err)
+				return time.Time{}, err
 			}
 			c.newerKernel = false
 		} else {
 			return hwts, nil
 		}
 	}
-	hwts, err := c.sendMsgTS(b, src, addr)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to send message to %v: %w", addr, err)
-	}
-	return hwts, nil
+	return c.sendMsgTS(b, src, addr)
 }
 
 // pktInfoCmsg pins the source address, empty for a nil src
@@ -276,7 +272,7 @@ func listenUDP(address net.IP, port int, iface string) (int, error) {
 	// bind the socket to the address + port
 	localAddr := timestamp.IPToSockaddr(address, port)
 	if err := unix.Bind(connFd, localAddr); err != nil {
-		return 0, fmt.Errorf("unable to bind %v connection: %w", localAddr, err)
+		return 0, fmt.Errorf("unable to bind %s connection: %w", timestamp.SockaddrToAddrPort(localAddr), err)
 	}
 	return connFd, nil
 }

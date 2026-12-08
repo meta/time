@@ -34,6 +34,14 @@ func init() {
 	Logger = log.New(os.Stderr, "", 0)
 }
 
+func captureLogger(t *testing.T) *bytes.Buffer {
+	var buf bytes.Buffer
+	prev := Logger
+	Logger = log.New(&buf, "", 0)
+	t.Cleanup(func() { Logger = prev })
+	return &buf
+}
+
 /*
 The unittests here contain packets in binary form.
 The easiest way to obtain those is using tcpdump/tshark.
@@ -91,8 +99,10 @@ func TestDecodeSourceData(t *testing.T) {
 		0x00, 0x00, 0x06, 0xa9, 0xe6, 0xc5, 0xee, 0xf3, 0xe6, 0xd1,
 		0x4f, 0xbe, 0xea, 0xbb, 0x92, 0x3b,
 	}
+	logged := captureLogger(t)
 	packet, err := decodePacket(raw)
 	require.Nil(t, err)
+	require.Contains(t, logged.String(), "IPAddr:2401:db00:3110:20c0:face:0:48:0 ")
 	want := &ReplySourceData{
 		ReplyHead: ReplyHead{
 			Version:  protoVersionNumber,
@@ -560,8 +570,10 @@ func TestDecodeNTPSourceName(t *testing.T) {
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 		0x00, 0x00, 0x00, 0x00,
 	}
+	logged := captureLogger(t)
 	packet, err := decodePacket(raw)
 	require.Nil(t, err)
+	require.Contains(t, logged.String(), "response data: &{Name:ntp_peer001.sample.facebook.com}\n")
 	want := &ReplyNTPSourceName{
 		ReplyHead: ReplyHead{
 			Version:  protoVersionNumber,

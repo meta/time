@@ -195,6 +195,20 @@ func (p *Packet) ValidSettingsFormat() bool {
 	return false
 }
 
+// String prints the header fields; extension fields and the MAC show their sizes, never their bytes
+func (p *Packet) String() string {
+	mac := fmt.Sprintf("%d bytes", len(p.MAC))
+	if len(p.MAC) >= 4 {
+		mac = fmt.Sprintf("key %d, %d bytes", binary.BigEndian.Uint32(p.MAC), len(p.MAC))
+	}
+	return fmt.Sprintf("{Settings:%d Stratum:%d Poll:%d Precision:%d RootDelay:%d RootDispersion:%d ReferenceID:%d "+
+		"RefTimeSec:%d RefTimeFrac:%d OrigTimeSec:%d OrigTimeFrac:%d RxTimeSec:%d RxTimeFrac:%d TxTimeSec:%d TxTimeFrac:%d "+
+		"ExtensionFields:%v MAC:{%s}}",
+		p.Settings, p.Stratum, p.Poll, p.Precision, p.RootDelay, p.RootDispersion, p.ReferenceID,
+		p.RefTimeSec, p.RefTimeFrac, p.OrigTimeSec, p.OrigTimeFrac, p.RxTimeSec, p.RxTimeFrac, p.TxTimeSec, p.TxTimeFrac,
+		p.ExtensionFields, mac)
+}
+
 // encodedLen returns the packet's wire size: the 48-octet header plus every
 // extension field (including padding).
 func (p *Packet) encodedLen() int {

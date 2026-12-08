@@ -92,7 +92,7 @@ func doListPins(device string) error {
 		}
 		if pinName == "" || pinName == names[i] {
 			fmt.Printf("%s: pin %d function %-7[3]s (%[3]d) chan %d\n",
-				pin.Name, pin.Index, PinFunc(pin.Func), pin.Chan)
+				names[i], pin.Index, PinFunc(pin.Func), pin.Chan)
 		}
 	}
 	return nil

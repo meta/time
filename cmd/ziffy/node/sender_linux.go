@@ -216,7 +216,7 @@ func (s *Sender) traceRoute(destinationIP string, sendingPort int, routeID int) 
 	}
 	localAddr := timestamp.IPToSockaddr(net.IPv6zero, sendingPort)
 	if err := unix.Bind(connFd, localAddr); err != nil {
-		return nil, fmt.Errorf("traceRoute unable to bind %v connection: %w", localAddr, err)
+		return nil, fmt.Errorf("traceRoute unable to bind %s connection: %w", timestamp.SockaddrToAddrPort(localAddr), err)
 	}
 
 	destReached := false

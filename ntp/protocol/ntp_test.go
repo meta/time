@@ -18,6 +18,7 @@ package protocol
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"slices"
 	"testing"
@@ -93,6 +94,22 @@ var (
 
 	ntpBadRequest = &Packet{Settings: 0}
 )
+
+func TestPacketFormatHidesBytes(t *testing.T) {
+	p := &Packet{
+		Settings: 0x23, Stratum: 2, TxTimeSec: 3, TxTimeFrac: 4,
+		ExtensionFields: []ExtensionField{
+			{Type: UniqueIdentifier, Body: bytes.Repeat([]byte{0xab}, 32)},
+			{Type: NTSCookie, Body: []byte{1, 2, 3, 4}},
+		},
+		MAC: append([]byte{0, 0, 0, 7}, bytes.Repeat([]byte{0xcd}, 16)...),
+	}
+	require.Equal(t, "{Settings:35 Stratum:2 Poll:0 Precision:0 RootDelay:0 RootDispersion:0 ReferenceID:0 "+
+		"RefTimeSec:0 RefTimeFrac:0 OrigTimeSec:0 OrigTimeFrac:0 RxTimeSec:0 RxTimeFrac:0 TxTimeSec:3 TxTimeFrac:4 "+
+		"ExtensionFields:[{Unique Identifier, 32 bytes} {NTS Cookie, 4 bytes}] MAC:{key 7, 20 bytes}}", fmt.Sprintf("%+v", p))
+	p.MAC = nil
+	require.Contains(t, fmt.Sprintf("%+v", p), " MAC:{0 bytes}}")
+}
 
 // Testing conversion so if Packet structure changes we notice
 func TestRequestConversion(t *testing.T) {

@@ -17,12 +17,14 @@ limitations under the License.
 package client
 
 import (
+	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
 	"testing"
 	"time"
 
+	ptp "github.com/facebook/time/ptp/protocol"
 	"github.com/facebook/time/timestamp"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -41,6 +43,17 @@ func TestListenUDPPinsInterface(t *testing.T) {
 func TestListenUDPUnknownInterface(t *testing.T) {
 	_, err := listenUDP(net.ParseIP("::"), 0, "nosuchiface0")
 	require.ErrorIs(t, err, unix.ENODEV)
+}
+
+func TestListenUDPBindError(t *testing.T) {
+	taken, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+	require.NoError(t, err)
+	defer taken.Close()
+	port := taken.LocalAddr().(*net.UDPAddr).Port
+
+	_, err = listenUDP(net.IPv6loopback, port, "lo")
+	require.ErrorIs(t, err, unix.EADDRINUSE)
+	require.EqualError(t, err, fmt.Sprintf("unable to bind [::1]:%d connection: address already in use", port))
 }
 
 func TestListenUDPPinnedSocketsShareReusePortGroup(t *testing.T) {
@@ -102,6 +115,23 @@ func stampedConnPair(tb testing.TB) (*UDPConnTS, int, unix.Sockaddr) {
 	require.NoError(tb, err)
 	tb.Cleanup(func() { unix.Close(clientFd) })
 	return conn, clientFd, local
+}
+
+func TestWriteToWithTSUnreachable(t *testing.T) {
+	for _, newerKernel := range []bool{true, false} {
+		t.Run(strconv.FormatBool(newerKernel), func(t *testing.T) {
+			fd, err := listenUDP(net.ParseIP("::"), 0, "lo")
+			require.NoError(t, err)
+			require.NoError(t, timestamp.EnableSWTimestamps(fd))
+			conn := &UDPConnTS{UDPConn: UDPConn{connFd: fd}, newerKernel: newerKernel}
+			t.Cleanup(func() { conn.Close() })
+
+			gm := timestamp.AddrToSockaddr(netip.MustParseAddr("2001:db8::1"), ptp.PortEvent)
+			_, err = conn.WriteToWithTS(make([]byte, 44), nil, gm, 1)
+			require.ErrorIs(t, err, unix.ENETUNREACH)
+			require.EqualError(t, err, "message sent to socket failed: network is unreachable")
+		})
+	}
 }
 
 func TestReadPacketBuf(t *testing.T) {

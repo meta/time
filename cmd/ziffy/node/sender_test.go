@@ -19,11 +19,27 @@ limitations under the License.
 package node
 
 import (
+	"fmt"
+	"net"
+	"syscall"
 	"testing"
 	"time"
 
+	ptp "github.com/facebook/time/ptp/protocol"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTraceRouteBindError(t *testing.T) {
+	taken, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6zero})
+	require.NoError(t, err)
+	defer taken.Close()
+	port := taken.LocalAddr().(*net.UDPAddr).Port
+
+	s := &Sender{Config: &Config{DestinationPort: ptp.PortEvent}}
+	_, err = s.traceRoute("::1", port, 0)
+	require.ErrorIs(t, err, syscall.EADDRINUSE)
+	require.EqualError(t, err, fmt.Sprintf("traceRoute unable to bind [::]:%d connection: address already in use", port))
+}
 
 func TestPopAllQueue(t *testing.T) {
 	s := Sender{
