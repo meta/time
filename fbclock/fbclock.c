@@ -393,6 +393,7 @@ void fbclock_data_section_store(
 int fbclock_data_section_load(
     const fbclock_data_section* _Nonnull section,
     fbclock_data_clock* _Nonnull clock) {
+  int met_write = 0;
   uint64_t deadline_ns = 0;
   do {
     for (int i = 0; i < FBCLOCK_MAX_READ_TRIES; i++) {
@@ -401,15 +402,26 @@ int fbclock_data_section_load(
         return FBCLOCK_E_NO_DATA;
       }
       if (seq & 1) {
+        met_write = 1;
         continue;
       }
       fbclock_data_clock copy = section->clock;
       if (!fbclock_seq_read_retry(&section->seq, seq)) {
+        if (met_write) {
+          atomic_fetch_add_explicit(
+              &fbclock_reads()->retried, 1, memory_order_relaxed);
+        }
         *clock = copy;
         return FBCLOCK_E_NO_ERROR;
       }
+      met_write = 1;
     }
   } while (fbclock_seq_read_wait(&deadline_ns));
+  if (met_write) {
+    fbclock_read_counts* reads = fbclock_reads();
+    atomic_fetch_add_explicit(&reads->retried, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&reads->gave_up, 1, memory_order_relaxed);
+  }
   return FBCLOCK_E_CRC_MISMATCH;
 }
 

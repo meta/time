@@ -245,11 +245,75 @@ TEST_F(FBClockDataTest, LoadWaitsForAWriteThatEnds) {
       atomic_store(&writer->seq, 4);
     });
     fbclock_data_clock copy = {};
-    read = fbclock_data_section_load(reader, &copy) == FBCLOCK_E_NO_ERROR &&
-        memcmp(&copy, &value, sizeof(copy)) == 0;
+    const auto before = fbclock_get_read_stats();
+    const int rc = fbclock_data_section_load(reader, &copy);
+    const auto after = fbclock_get_read_stats();
     ender.join();
+    // Met the write, then read the data once it ended.
+    read = rc == FBCLOCK_E_NO_ERROR &&
+        memcmp(&copy, &value, sizeof(copy)) == 0 &&
+        after.retried == before.retried + 1 && after.gave_up == before.gave_up;
   }
   EXPECT_TRUE(read);
+}
+
+// Not written yet, or read without meeting a write.
+TEST_F(FBClockDataTest, ReadStatsSkipReadsThatMeetNoWrite) {
+  auto* writer = sectionOf(writer_, FBCLOCK_SOURCE_PTP);
+  auto* reader = sectionOf(reader_, FBCLOCK_SOURCE_PTP);
+  fbclock_data_clock copy = {};
+
+  const auto before = fbclock_get_read_stats();
+  EXPECT_EQ(fbclock_data_section_load(reader, &copy), FBCLOCK_E_NO_DATA);
+  const auto value = clockFor(1);
+  fbclock_data_section_store(writer, &value);
+  EXPECT_EQ(fbclock_data_section_load(reader, &copy), FBCLOCK_E_NO_ERROR);
+  const auto after = fbclock_get_read_stats();
+  EXPECT_EQ(after.retried, before.retried);
+  EXPECT_EQ(after.gave_up, before.gave_up);
+}
+
+// A write that never ends, as a writer stopped between its two seq stores.
+TEST_F(FBClockDataTest, ReadStatsCountAReadThatGivesUp) {
+  auto* writer = sectionOf(writer_, FBCLOCK_SOURCE_PTP);
+  auto* reader = sectionOf(reader_, FBCLOCK_SOURCE_PTP);
+  atomic_store(&writer->seq, 3);
+  fbclock_data_clock copy = {};
+
+  const auto before = fbclock_get_read_stats();
+  EXPECT_EQ(fbclock_data_section_load(reader, &copy), FBCLOCK_E_CRC_MISMATCH);
+  const auto after = fbclock_get_read_stats();
+  EXPECT_EQ(after.retried, before.retried + 1);
+  EXPECT_EQ(after.gave_up, before.gave_up + 1);
+}
+
+// A whole write (seq + 2) during the read's copy: the read never sees seq odd,
+// so only the re-check after the copy meets it.
+TEST_F(FBClockDataTest, ReadStatsCountAWriteDuringTheCopy) {
+  auto* writer = sectionOf(writer_, FBCLOCK_SOURCE_PTP);
+  auto* reader = sectionOf(reader_, FBCLOCK_SOURCE_PTP);
+  const auto value = clockFor(1);
+  fbclock_data_section_store(writer, &value);
+  auto* done = &flags_[0];
+  std::thread bumper([writer, done] {
+    while (atomic_load(done) == 0) {
+      atomic_fetch_add(&writer->seq, 2);
+    }
+  });
+  const auto until = deadline();
+  bool retried_and_read = false;
+  while (!retried_and_read && SteadyClock::now() < until) {
+    fbclock_data_clock copy = {};
+    const auto before = fbclock_get_read_stats();
+    const int rc = fbclock_data_section_load(reader, &copy);
+    const auto after = fbclock_get_read_stats();
+    retried_and_read = rc == FBCLOCK_E_NO_ERROR &&
+        memcmp(&copy, &value, sizeof(copy)) == 0 &&
+        after.retried == before.retried + 1 && after.gave_up == before.gave_up;
+  }
+  atomic_store(done, 1);
+  bumper.join();
+  EXPECT_TRUE(retried_and_read);
 }
 
 TEST_F(FBClockDataTest, SequenceWrapNeverPublishesZero) {
