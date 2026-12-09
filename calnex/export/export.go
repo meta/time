@@ -18,11 +18,15 @@ package export
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"net"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/facebook/time/calnex/api"
+	"github.com/facebook/time/calnex/config"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -105,4 +109,59 @@ func Export(source string, insecureTLS bool, allData bool, channels []api.Channe
 	}
 
 	return nil
+}
+
+// WithConfig exports a device in a single request, with the targets from measure.
+// allData needs the whole buffer and an empty measure needs the device targets, both use Export
+func WithConfig(source string, insecureTLS, allData bool, measure map[api.Channel]config.MeasureConfig, l Logger) error {
+	if allData || len(measure) == 0 {
+		return Export(source, insecureTLS, allData, slices.Sorted(maps.Keys(measure)), l)
+	}
+
+	return exportSingleRequest(source, insecureTLS, measure, l)
+}
+
+// exportSingleRequest exports all channels from one /api/fetch/meta req
+func exportSingleRequest(source string, insecureTLS bool, measure map[api.Channel]config.MeasureConfig, l Logger) error {
+	calnexAPI, err := api.NewAPI(source, insecureTLS, 2*time.Minute)
+	if err != nil {
+		return err
+	}
+
+	measurements, err := calnexAPI.FetchMeasurements()
+	if err != nil {
+		return err
+	}
+
+	if len(measurements.Channels) == 0 {
+		return fmt.Errorf("%s: device reports no active channels", source)
+	}
+
+	var errs []error
+	for _, measured := range measurements.Channels {
+		// Use the config target, the device reports incomplete ones
+		mc := measure[measured.Channel]
+		// The samples are already consumed, export them and report the stale config
+		var target string
+		switch {
+		case mc.Target == "":
+			if len(measured.Samples) > 0 {
+				errs = append(errs, fmt.Errorf("%s: channel %s is not in the config, exported without a target",
+					source, measured.Channel))
+			}
+		case mc.Probe != measured.Probe:
+			if len(measured.Samples) > 0 {
+				errs = append(errs, fmt.Errorf("%s: channel %s is configured for %s but measures %s, exported without a target",
+					source, measured.Channel, mc.Probe, measured.Probe))
+			}
+		default:
+			target = mc.Target
+		}
+
+		for _, sample := range measured.Samples {
+			l.PrintEntry(entryFromSample(sample, string(measured.Channel), target, string(measured.Probe), source))
+		}
+	}
+
+	return errors.Join(errs...)
 }

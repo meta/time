@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/facebook/time/calnex/api"
 )
 
 // Entry is an entire line
@@ -58,15 +60,19 @@ func entryFromCSV(csvLine []string, channel, target, protocol, source string) (*
 		return nil, err
 	}
 
-	intdata := &IntData{Time: int(timestamp)}
-
-	s, err := strconv.ParseFloat(csvLine[1], 64)
+	value, err := strconv.ParseFloat(csvLine[1], 64)
 	if err != nil {
 		return nil, err
 	}
-	floatdata := &FloatData{Value: s}
 
-	normaldata := &NormalData{Channel: channel, Target: target, Protocol: protocol, Source: source}
+	return entryFromSample(api.Sample{Timestamp: float64(timestamp), Value: value}, channel, target, protocol, source), nil
+}
 
-	return &Entry{Float: floatdata, Int: intdata, Normal: normaldata}, nil
+// entryFromSample generates Entry from a sample.
+func entryFromSample(sample api.Sample, channel, target, protocol, source string) *Entry {
+	return &Entry{
+		Float:  &FloatData{Value: sample.Value},
+		Int:    &IntData{Time: int(sample.Timestamp)},
+		Normal: &NormalData{Channel: channel, Target: target, Protocol: protocol, Source: source},
+	}
 }
