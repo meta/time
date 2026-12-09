@@ -33,6 +33,11 @@ func bmca(results map[netip.Addr]*RunResult, prios map[ptp.ClockIdentity]int, cf
 		if result.Measurement == nil || result.Error != nil || result.Measurement.CorrectionFieldRX < 0 || result.Measurement.CorrectionFieldTX < 0 {
 			continue
 		}
+		// filter before comparing so a GM outside the limits can't outrank one within them
+		quality := result.Measurement.Announce.GrandmasterClockQuality
+		if quality.ClockClass > cfg.MaxClockClass || quality.ClockAccuracy > cfg.MaxClockAccuracy {
+			continue
+		}
 		if best == nil {
 			best = &result.Measurement.Announce
 			continue
@@ -44,10 +49,6 @@ func bmca(results map[netip.Addr]*RunResult, prios map[ptp.ClockIdentity]int, cf
 		if bmc.TelcoDscmp(a, b, localPrioA, localPrioB) < 0 {
 			best = b
 		}
-	}
-	// Never select GM if worse (greater) than MaxClockClass or with clock accuracy worse than MaxClockAccuracy
-	if best == nil || best.GrandmasterClockQuality.ClockClass > cfg.MaxClockClass || best.GrandmasterClockQuality.ClockAccuracy > cfg.MaxClockAccuracy {
-		return nil
 	}
 	return best
 }

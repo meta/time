@@ -80,6 +80,21 @@ func TestBmcaNoMasterForLowAccuracy(t *testing.T) {
 	require.Nil(t, selected)
 }
 
+func TestBmcaSkipsBetterClassWithLowAccuracy(t *testing.T) {
+	// class 6 over the accuracy limit must not hide an acceptable class 7
+	results := map[netip.Addr]*RunResult{
+		best: {
+			Measurement: &MeasurementResult{Announce: ptp.Announce{AnnounceBody: ptp.AnnounceBody{GrandmasterIdentity: 1, GrandmasterClockQuality: ptp.ClockQuality{ClockClass: ptp.ClockClass7, ClockAccuracy: ptp.ClockAccuracyNanosecond100}}}},
+		},
+		worse: {
+			Measurement: &MeasurementResult{Announce: ptp.Announce{AnnounceBody: ptp.AnnounceBody{GrandmasterIdentity: 2, GrandmasterClockQuality: ptp.ClockQuality{ClockClass: ptp.ClockClass6, ClockAccuracy: ptp.ClockAccuracyMicrosecond100}}}},
+		},
+	}
+	selected := bmca(results, map[ptp.ClockIdentity]int{1: 2, 2: 1}, DefaultConfig())
+	require.NotNil(t, selected)
+	require.Equal(t, results[best].Measurement.Announce, *selected)
+}
+
 func TestBmcaError(t *testing.T) {
 	results := map[netip.Addr]*RunResult{
 		best: {
