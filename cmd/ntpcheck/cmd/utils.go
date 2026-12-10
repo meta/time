@@ -76,13 +76,14 @@ func fakeSeconds(secondsCount int) {
 }
 
 // signFile generates hash for leap Second hashfile and prints is on stdout
-func signFile(fileName string) {
+func signFile(fileName string) error {
 	data, err := os.ReadFile(fileName)
 	if err != nil {
-		fmt.Printf("Error opening %q: %s\n", fileName, err)
+		return err
 	}
 
 	fmt.Printf("#h %s\n", leaphash.Compute(string(data)))
+	return nil
 }
 
 func stripZeroes(num float64) string {
@@ -321,7 +322,10 @@ var signFileCmd = &cobra.Command{
 	Short: "Generate hash signature for leap-seconds.list",
 	Run: func(_ *cobra.Command, _ []string) {
 		ConfigureVerbosity()
-		signFile(signFileName)
+		if err := signFile(signFileName); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	},
 }
 
