@@ -17,6 +17,9 @@ limitations under the License.
 package cmd
 
 import (
+	"bytes"
+	"os"
+	"os/exec"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
@@ -42,6 +45,32 @@ func TestRefIDEmpty(t *testing.T) {
 func TestRefIDInvalid(t *testing.T) {
 	err := refID("not-an-ip")
 	require.Error(t, err)
+}
+
+func TestSignFileMissingExitStatus(t *testing.T) {
+	if os.Getenv("NTPCHECK_SIGNFILE_CHILD") == "1" {
+		if err := os.Chdir(os.Getenv("NTPCHECK_SIGNFILE_DIR")); err != nil {
+			os.Stderr.WriteString(err.Error() + "\n")
+			os.Exit(2)
+		}
+		RootCmd.SetArgs([]string{"utils", "signfile"})
+		Execute()
+		return
+	}
+
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSignFileMissingExitStatus$")
+	cmd.Env = append(os.Environ(), "NTPCHECK_SIGNFILE_CHILD=1", "NTPCHECK_SIGNFILE_DIR="+dir)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, "signfile must fail when leap-seconds.list is missing")
+	require.Equal(t, 1, exitErr.ExitCode())
+	require.Empty(t, stdout.String())
+	require.Contains(t, stderr.String(), "leap-seconds.list")
 }
 
 func TestStripZeroes(t *testing.T) {
