@@ -76,12 +76,19 @@ func slowChronyd(t *testing.T, delay time.Duration, replies ...[]uint8) (address
 	go func() {
 		buf := make([]uint8, 1024)
 		for _, reply := range replies {
-			_, client, err := conn.ReadFromUDP(buf)
+			read, client, err := conn.ReadFromUDP(buf)
 			if err != nil {
 				return
 			}
 			if reply != nil {
 				time.Sleep(delay)
+				// chronyd answers with the sequence number of the request it is
+				// replying to, and the client checks it, so echo it the same way:
+				// a request carries it at offset 8, a reply at offset 16
+				if read >= 12 && len(reply) >= 20 {
+					reply = slices.Clone(reply)
+					copy(reply[16:20], buf[8:12])
+				}
 				_, _ = conn.WriteToUDP(reply, client)
 			}
 		}

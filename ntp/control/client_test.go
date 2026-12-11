@@ -71,7 +71,7 @@ func TestCommunicateEOF(t *testing.T) {
 func TestCommunicateSingle(t *testing.T) {
 	conn := newConn([]*bytes.Buffer{
 		bytes.NewBuffer([]byte{
-			0x1e, 0x81, 0x00, 0x00,
+			0x1e, 0x81, 0x00, 0x01,
 			0x00, 0x00, 0x00, 0x00,
 			0x00, 0x00, 0x00, 0x00,
 		}),
@@ -84,8 +84,9 @@ func TestCommunicateSingle(t *testing.T) {
 	require.NoError(t, err)
 	expected := &NTPControlMsg{
 		NTPControlMsgHead{
-			VnMode: 0x1E,
-			REMOp:  0x81, // response bit is set to 1, more bit set to 0
+			VnMode:   0x1E,
+			REMOp:    0x81, // response bit is set to 1, more bit set to 0
+			Sequence: 1,
 		},
 		[]byte{},
 	}
@@ -96,13 +97,13 @@ func TestCommunicateSingle(t *testing.T) {
 func TestCommunicateMulti(t *testing.T) {
 	conn := newConn([]*bytes.Buffer{
 		bytes.NewBuffer([]byte{
-			0x1e, 0xa1, 0x00, 0x00, // more bit set to 1
+			0x1e, 0xa1, 0x00, 0x01, // more bit set to 1
 			0x00, 0x00, 0x00, 0x00,
 			0x00, 0x00, 0x00, 0x02, // count set to 2
 			0x74, 0x69, // 2 octets of data
 		}),
 		bytes.NewBuffer([]byte{
-			0x1e, 0x81, 0x00, 0x00, // more bit set to 0
+			0x1e, 0x81, 0x00, 0x01, // more bit set to 0
 			0x00, 0x00, 0x00, 0x00,
 			0x00, 0x00, 0x00, 0x02, // count set to 2
 			0x6d, 0x65, // 2 octets of data
@@ -116,9 +117,10 @@ func TestCommunicateMulti(t *testing.T) {
 	require.NoError(t, err)
 	expected := &NTPControlMsg{
 		NTPControlMsgHead{
-			VnMode: 0x1E,
-			REMOp:  0x81, // response bit is set to 1, more bit set to 0 as we've read all of them
-			Count:  2,
+			VnMode:   0x1E,
+			REMOp:    0x81, // response bit is set to 1, more bit set to 0 as we've read all of them
+			Sequence: 1,
+			Count:    2,
 		},
 		[]byte{0x74, 0x69, 0x6d, 0x65},
 	}
@@ -136,7 +138,7 @@ func TestCommunicateBadCount(t *testing.T) {
 		{
 			name: "count larger than the read buffer",
 			responses: [][]byte{{
-				0x1e, 0x81, 0x00, 0x00,
+				0x1e, 0x81, 0x00, 0x01,
 				0x00, 0x00, 0x00, 0x00,
 				0x00, 0x00, 0x07, 0xd0, // count set to 2000
 			}},
@@ -145,7 +147,7 @@ func TestCommunicateBadCount(t *testing.T) {
 		{
 			name: "count that wraps once the header size is added",
 			responses: [][]byte{{
-				0x1e, 0x81, 0x00, 0x00,
+				0x1e, 0x81, 0x00, 0x01,
 				0x00, 0x00, 0x00, 0x00,
 				0x00, 0x00, 0xff, 0xff, // count set to 65535
 			}},
@@ -154,7 +156,7 @@ func TestCommunicateBadCount(t *testing.T) {
 		{
 			name: "count larger than the data sent",
 			responses: [][]byte{{
-				0x1e, 0x81, 0x00, 0x00,
+				0x1e, 0x81, 0x00, 0x01,
 				0x00, 0x00, 0x00, 0x00,
 				0x00, 0x00, 0x00, 0x04, // count set to 4
 				0x74, 0x69, // only 2 octets of data
@@ -164,7 +166,7 @@ func TestCommunicateBadCount(t *testing.T) {
 		{
 			name: "truncated header",
 			responses: [][]byte{{
-				0x1e, 0x81, 0x00, 0x00,
+				0x1e, 0x81, 0x00, 0x01,
 				0x00, 0x00, 0x00, 0x00,
 			}},
 			wantErr: "truncated response: got 8 bytes, want at least 12",
@@ -173,13 +175,13 @@ func TestCommunicateBadCount(t *testing.T) {
 			name: "bad count in the second half of a split response",
 			responses: [][]byte{
 				{
-					0x1e, 0xa1, 0x00, 0x00, // more bit set to 1
+					0x1e, 0xa1, 0x00, 0x01, // more bit set to 1
 					0x00, 0x00, 0x00, 0x00,
 					0x00, 0x00, 0x00, 0x02, // count set to 2
 					0x74, 0x69, // 2 octets of data
 				},
 				{
-					0x1e, 0x81, 0x00, 0x00, // more bit set to 0
+					0x1e, 0x81, 0x00, 0x01, // more bit set to 0
 					0x00, 0x00, 0x00, 0x00,
 					0x00, 0x00, 0x00, 0x04, // count set to 4
 					0x6d, 0x65, // only 2 octets of data
@@ -208,7 +210,7 @@ func TestCommunicateBadCount(t *testing.T) {
 // that can follow it, do not make a well-formed Count look too large
 func TestCommunicatePaddedResponse(t *testing.T) {
 	response := []byte{
-		0x1e, 0x81, 0x00, 0x00,
+		0x1e, 0x81, 0x00, 0x01,
 		0x00, 0x00, 0x00, 0x00,
 		0x00, 0x00, 0x00, 0x05, // count set to 5
 		0x74, 0x69, 0x6d, 0x65, 0x73, // 5 octets of data
@@ -232,4 +234,70 @@ func TestCommunicatePaddedResponse(t *testing.T) {
 // struct binary.Read fills from those same bytes
 func TestHeadSizeBytes(t *testing.T) {
 	require.Equal(t, headSizeBytes, binary.Size(NTPControlMsgHead{}))
+}
+
+// Test that a response that does not answer the request we sent is rejected,
+// instead of being returned as that request's answer
+func TestCommunicateMismatchedResponse(t *testing.T) {
+	tests := []struct {
+		name     string
+		response []byte
+		wantErr  string
+	}{
+		{
+			name: "sequence of another request",
+			response: []byte{
+				0x1e, 0x81, 0x00, 0x07, // sequence 7, we sent 1
+				0x00, 0x00, 0x00, 0x00,
+				0x00, 0x00, 0x00, 0x00,
+			},
+			wantErr: "got response sequence 7, want 1",
+		},
+		{
+			name: "answer to another operation",
+			response: []byte{
+				0x1e, 0x82, 0x00, 0x01, // operation 2, we asked for 1
+				0x00, 0x00, 0x00, 0x00,
+				0x00, 0x00, 0x00, 0x00,
+			},
+			wantErr: "got response to operation 2, want 1",
+		},
+		{
+			name: "variables of another association",
+			response: []byte{
+				0x1e, 0x81, 0x00, 0x01,
+				0x00, 0x00, 0x00, 0x02, // association 2, we asked for 0
+				0x00, 0x00, 0x00, 0x00,
+			},
+			wantErr: "got response for association 2, want 0",
+		},
+		{
+			name: "our own request reflected back",
+			response: []byte{
+				0x1e, 0x01, 0x00, 0x01, // response bit not set
+				0x00, 0x00, 0x00, 0x00,
+				0x00, 0x00, 0x00, 0x00,
+			},
+			wantErr: "got a request packet, want a response",
+		},
+		{
+			name: "not a control message",
+			response: []byte{
+				0x1b, 0x81, 0x00, 0x01, // mode 3
+				0x00, 0x00, 0x00, 0x00,
+				0x00, 0x00, 0x00, 0x00,
+			},
+			wantErr: "got mode 3, want 6",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := NTPClient{Sequence: 1, Connection: newConn([]*bytes.Buffer{bytes.NewBuffer(tt.response)})}
+			_, err := client.Communicate(&NTPControlMsgHead{
+				VnMode: vnMode,
+				REMOp:  OpReadStatus,
+			})
+			require.EqualError(t, err, tt.wantErr)
+		})
+	}
 }

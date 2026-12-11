@@ -211,3 +211,47 @@ func TestCommunicateNoData(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorContains(t, err, "no data received")
 }
+
+// Test that a reply that does not answer the request we sent is rejected,
+// instead of being returned as that request's answer
+func TestCommunicateMismatchedReply(t *testing.T) {
+	ours := ReplyHead{
+		Version:  protoVersionNumber,
+		PKTType:  pktTypeCmdReply,
+		Command:  reqTracking,
+		Reply:    RpyTracking,
+		Status:   sttSuccess,
+		Sequence: 2,
+	}
+	tests := []struct {
+		name    string
+		head    func(ReplyHead) ReplyHead
+		wantErr string
+	}{
+		{
+			name:    "sequence of another request",
+			head:    func(h ReplyHead) ReplyHead { h.Sequence = 7; return h },
+			wantErr: "got reply sequence 7, want 2",
+		},
+		{
+			name:    "answer to another command",
+			head:    func(h ReplyHead) ReplyHead { h.Command = reqSourceData; return h },
+			wantErr: "got reply to command 15, want 33",
+		},
+		{
+			name:    "our own request reflected back",
+			head:    func(h ReplyHead) ReplyHead { h.PKTType = pktTypeCmdRequest; return h },
+			wantErr: "got packet type request, want reply",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			require.NoError(t, binary.Write(buf, binary.BigEndian, tt.head(ours)))
+			require.NoError(t, binary.Write(buf, binary.BigEndian, replyTrackingContent{}))
+			client := Client{Sequence: 1, Connection: newConn([]*bytes.Buffer{buf})}
+			_, err := client.Communicate(NewTrackingPacket())
+			require.EqualError(t, err, tt.wantErr)
+		})
+	}
+}

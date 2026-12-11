@@ -19,6 +19,7 @@ package control
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -30,6 +31,28 @@ const headSizeBytes = 12
 type NTPClient struct {
 	Sequence   uint16
 	Connection io.ReadWriter
+}
+
+// checkResponse reports whether head answers the request in packet. ntpd replies
+// with the response bit set and with the opcode, sequence number and association
+// ID of the request it is answering (RFC 1305 B.3), which is what ties a datagram
+// to the request in flight: a stale response to an earlier request, or one sent by
+// anything else that can reach this socket, otherwise reads as the answer to this
+// one. ntpq discards a mismatch the same way (ntpq.c, getresponse).
+func checkResponse(head, request *NTPControlMsgHead) error {
+	switch {
+	case head.GetMode() != Mode:
+		return fmt.Errorf("got mode %d, want %d", head.GetMode(), Mode)
+	case !head.IsResponse():
+		return errors.New("got a request packet, want a response")
+	case head.Sequence != request.Sequence:
+		return fmt.Errorf("got response sequence %d, want %d", head.Sequence, request.Sequence)
+	case head.GetOperation() != request.GetOperation():
+		return fmt.Errorf("got response to operation %d, want %d", head.GetOperation(), request.GetOperation())
+	case head.AssociationID != request.AssociationID:
+		return fmt.Errorf("got response for association %d, want %d", head.AssociationID, request.AssociationID)
+	}
+	return nil
 }
 
 // CommunicateWithData sends package + data over connection, bumps Sequence num and parses (possibly multiple) response packets into NTPControlMsg packet.
@@ -71,6 +94,9 @@ func (n *NTPClient) CommunicateWithData(packet *NTPControlMsgHead, data []uint8)
 		}
 		r := bytes.NewReader(response[:headSizeBytes])
 		if err = binary.Read(r, binary.BigEndian, head); err != nil {
+			return nil, err
+		}
+		if err := checkResponse(head, packet); err != nil {
 			return nil, err
 		}
 		if int(head.Count) > read-headSizeBytes {
