@@ -29,12 +29,25 @@ import (
 	_ "net/http/pprof"
 )
 
-func doWork(cfg *client.Config) error {
-	stats, err := client.NewJSONStats()
+// statsServer is a stats backend: what sptp writes to and the monitoring server serving it
+type statsServer interface {
+	client.StatsServer
+	Start(monitoringhost string, monitoringport int, interval time.Duration, pinger client.Pinger)
+}
+
+func newStats(withPrometheus bool) (statsServer, error) {
+	if withPrometheus {
+		return client.NewPrometheusStats()
+	}
+	return client.NewJSONStats()
+}
+
+func doWork(cfg *client.Config, withPrometheus bool) error {
+	stats, err := newStats(withPrometheus)
 	if err != nil {
 		return err
 	}
-	p, err := client.NewSPTP(cfg, *stats)
+	p, err := client.NewSPTP(cfg, stats)
 	if err != nil {
 		return err
 	}
@@ -53,6 +66,7 @@ func main() {
 		dscpFlag           int
 		configFlag         string
 		pprofFlag          string
+		withPrometheus     bool
 	)
 	defaults := client.DefaultConfig()
 
@@ -64,6 +78,7 @@ func main() {
 	flag.IntVar(&dscpFlag, "dscp", defaults.DSCP, "DSCP for PTP packets, valid values are between 0-63 (used by send workers)")
 	flag.DurationVar(&intervalFlag, "interval", defaults.Interval, "how often to send DelayReq to each GM")
 	flag.StringVar(&pprofFlag, "pprof", "", "Address to have the profiler listen on, disabled if empty.")
+	flag.BoolVar(&withPrometheus, "prometheus", false, "Serve the counters to Prometheus on /metrics of the monitoring port instead of JSON on /counters (default off)")
 
 	flag.Parse()
 	setFlags := make(map[string]bool)
@@ -87,7 +102,7 @@ func main() {
 			}
 		}()
 	}
-	if err := doWork(cfg); err != nil {
+	if err := doWork(cfg, withPrometheus); err != nil {
 		log.Fatal(err)
 	}
 }

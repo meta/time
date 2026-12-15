@@ -82,6 +82,21 @@ func (s Stats) Index(e *Stat) int {
 	return -1
 }
 
+// Selected returns the GM sptp follows, nil when there is none
+func (s Stats) Selected() *Stat {
+	for _, gm := range s {
+		if gm.Selected {
+			return gm
+		}
+	}
+	return nil
+}
+
+// Present tells whether the GM answered in the last exchange
+func (s *Stat) Present() bool {
+	return s.GMPresent != 0
+}
+
 // Counters is various counters exported by SPTP client
 type Counters map[string]int64
 

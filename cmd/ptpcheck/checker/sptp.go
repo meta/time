@@ -30,25 +30,15 @@ func RunSPTP(address string) (*PTPCheckResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	var selected *stats.Stat
-	for _, s := range sm {
-		if s.Selected {
-			selected = s
-			break
-		}
-	}
+	selected := sm.Selected()
 	result := &PTPCheckResult{
 		PortStatsTX: map[string]uint64{},
 		PortStatsRX: map[string]uint64{},
 	}
 	if selected != nil {
-		gmPresent := false
-		if selected.GMPresent != 0 {
-			gmPresent = true
-		}
 		result.OffsetFromMasterNS = selected.Offset
 		result.IngressTimeNS = selected.IngressTime
-		result.GrandmasterPresent = gmPresent
+		result.GrandmasterPresent = selected.Present()
 		result.MeanPathDelayNS = selected.MeanPathDelay
 		result.StepsRemoved = selected.StepsRemoved
 		result.GrandmasterIdentity = selected.PortIdentity

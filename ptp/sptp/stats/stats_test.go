@@ -256,3 +256,14 @@ func TestFetchSysStats(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, expected, actual)
 }
+
+func TestStatsSelected(t *testing.T) {
+	require.Nil(t, Stats{{GMAddress: "fd00::1"}}.Selected())
+	gms := Stats{{GMAddress: "fd00::1"}, {GMAddress: "fd00::2", Selected: true}, {GMAddress: "fd00::3", Selected: true}}
+	require.Equal(t, "fd00::2", gms.Selected().GMAddress)
+}
+
+func TestStatPresent(t *testing.T) {
+	require.False(t, (&Stat{}).Present())
+	require.True(t, (&Stat{GMPresent: 1}).Present())
+}
