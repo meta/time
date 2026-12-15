@@ -53,6 +53,15 @@ func TestSetCounterOverwrite(t *testing.T) {
 	require.Equal(t, int64(20), got["key"])
 }
 
+// Overwrites the given counters and keeps the others
+func TestSetCounters(t *testing.T) {
+	s := NewStats()
+	s.SetCounter("a", 1)
+	s.SetCounter("b", 2)
+	s.SetCounters(map[string]int64{"b": 20, "c": 30})
+	require.Equal(t, map[string]int64{"a": 1, "b": 20, "c": 30}, s.Get())
+}
+
 func TestUpdateCounterBy(t *testing.T) {
 	s := NewStats()
 	s.UpdateCounterBy("counter", 5)

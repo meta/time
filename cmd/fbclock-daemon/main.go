@@ -48,7 +48,6 @@ func main() {
 		logSampleRate  int
 		verbose        bool
 		monitoringPort int
-		withPrometheus bool
 	)
 
 	flag.Usage = func() {
@@ -62,7 +61,7 @@ func main() {
 	flag.BoolVar(&cfg.SPTP, "sptp", false, "Connect to sptp instead ot ptp4l")
 	flag.Float64Var(&cfg.MaxDriftRate, "max-drift-rate", daemon.DefaultMaxDriftRatePPM, "Maximum drift rate in PPM, the floor for chronyd's holdover multiplier")
 	flag.IntVar(&monitoringPort, "monitoringport", 21041, "Port to run monitoring server on")
-	flag.BoolVar(&withPrometheus, "prometheus", false, "Serve the stats to Prometheus on /metrics of the monitoring port instead of JSON on /stats and /counters (default off)")
+	flag.BoolVar(&cfg.Prometheus, "prometheus", false, "Serve the stats to Prometheus on /metrics of the monitoring port instead of JSON on /stats and /counters, with the fbclock synthetic (default off)")
 	flag.IntVar(&cfg.RingSize, "buffer", daemon.MathDefaultHistory, "Size of ring buffers, must be at least size of largest num of samples used in M and W formulas")
 	flag.StringVar(&cfg.Math.M, "m", daemon.MathDefaultM, "Math expression for M")
 	flag.StringVar(&cfg.Math.W, "w", daemon.MathDefaultW, "Math expression for W")
@@ -131,7 +130,7 @@ func main() {
 		l = daemon.NewCSVLogger(csvW, logSampleRate)
 	}
 	var s statsServer = stats.NewJSONStats()
-	if withPrometheus {
+	if cfg.Prometheus {
 		s = stats.NewPrometheusStats()
 	}
 	go s.Start(monitoringPort)

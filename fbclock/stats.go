@@ -62,3 +62,26 @@ func (s *StatsCollector) Update(tt *TrueTime, err error) {
 		s.stats.WOUMax = int64(wou)
 	}
 }
+
+// Metrics names the window's stats as ptpcheck sends them to ODS, without its prefix and window suffix;
+// msBuckets picks NTP's ms-wide WOU buckets over PTP's us-wide ones
+func (s Stats) Metrics(msBuckets bool) map[string]int64 {
+	out := map[string]int64{
+		"wou_ns.avg":   s.WOUAvg,
+		"wou_ns.max":   s.WOUMax,
+		"errors.sum":   s.Errors,
+		"requests.sum": s.Requests,
+	}
+	if msBuckets {
+		out["wou_lt_1ms.sum"] = s.WOUlt1ms
+		out["wou_lt_10ms.sum"] = s.WOUlt10ms
+		out["wou_lt_100ms.sum"] = s.WOUlt100ms
+		out["wou_ge_100ms.sum"] = s.WOUge100ms
+	} else {
+		out["wou_lt_10us.sum"] = s.WOUlt10us
+		out["wou_lt_100us.sum"] = s.WOUlt100us
+		out["wou_lt_1000us.sum"] = s.WOUlt1000us
+		out["wou_ge_1000us.sum"] = s.WOUge1000us
+	}
+	return out
+}

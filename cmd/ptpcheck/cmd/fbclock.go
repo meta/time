@@ -82,21 +82,9 @@ func fbclockKeys(sources fbclock.Sources) (prefix string, msBuckets bool) {
 // Every key here is one ODS timeseries on every host that runs the collector.
 // Fixed sets, pinned by TestFbclockMetricKeys and TestFbclockNTPMetricKeys.
 func fbclockMetrics(s fbclock.Stats, prefix, suffix string, msBuckets bool, out map[string]int64) {
-	out[prefix+"wou_ns.avg"+suffix] = s.WOUAvg
-	out[prefix+"wou_ns.max"+suffix] = s.WOUMax
-	if msBuckets {
-		out[prefix+"wou_lt_1ms.sum"+suffix] = s.WOUlt1ms
-		out[prefix+"wou_lt_10ms.sum"+suffix] = s.WOUlt10ms
-		out[prefix+"wou_lt_100ms.sum"+suffix] = s.WOUlt100ms
-		out[prefix+"wou_ge_100ms.sum"+suffix] = s.WOUge100ms
-	} else {
-		out[prefix+"wou_lt_10us.sum"+suffix] = s.WOUlt10us
-		out[prefix+"wou_lt_100us.sum"+suffix] = s.WOUlt100us
-		out[prefix+"wou_lt_1000us.sum"+suffix] = s.WOUlt1000us
-		out[prefix+"wou_ge_1000us.sum"+suffix] = s.WOUge1000us
+	for name, v := range s.Metrics(msBuckets) {
+		out[fmt.Sprintf("%s%s%s", prefix, name, suffix)] = v
 	}
-	out[prefix+"errors.sum"+suffix] = s.Errors
-	out[prefix+"requests.sum"+suffix] = s.Requests
 }
 
 func fbclockPrintJSON(w io.Writer, last *fbclock.TrueTime, s fbclock.Stats, prefix, suffix string, msBuckets bool) error {

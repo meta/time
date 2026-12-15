@@ -28,6 +28,8 @@ type Server interface {
 	// Reset atomically sets all the counters to 0
 	Reset()
 	SetCounter(key string, val int64)
+	// SetCounters sets the counters at once: a reader gets all of them or none
+	SetCounters(counters map[string]int64)
 	UpdateCounterBy(key string, count int64)
 }
 
@@ -55,6 +57,13 @@ func (s Stats) UpdateCounterBy(key string, count int64) {
 func (s Stats) SetCounter(key string, val int64) {
 	mux.Lock()
 	s.counters[key] = val
+	mux.Unlock()
+}
+
+// SetCounters sets the counters at once: a reader gets all of them or none
+func (s Stats) SetCounters(counters map[string]int64) {
+	mux.Lock()
+	maps.Copy(s.counters, counters)
 	mux.Unlock()
 }
 

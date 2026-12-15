@@ -1031,6 +1031,10 @@ func (s *Daemon) Run(ctx context.Context) error {
 	v3 := s.openDataV3(fbclock.DataPath)
 	if v3 != nil {
 		go s.populateNTPDataV3(ctx, &ChronyFetcher{}, v3)
+		// with JSON fbagent runs the synthetic itself, with ptpcheck
+		if s.cfg.Prometheus {
+			go s.newSynthetic().run(ctx)
+		}
 	}
 	if s.sources&fbclock.SourcePTP == 0 {
 		if v3 == nil {

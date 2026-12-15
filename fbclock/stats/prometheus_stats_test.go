@@ -18,34 +18,15 @@ package stats
 
 import (
 	"bytes"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
-
-type testCounters struct {
-	mu       sync.Mutex
-	counters map[string]int64
-}
-
-func (c *testCounters) GetCounters() map[string]int64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return maps.Clone(c.counters)
-}
-
-func (c *testCounters) set(k string, v int64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.counters[k] = v
-}
 
 func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -66,7 +47,7 @@ func TestPrometheusStats(t *testing.T) {
 	s := NewPrometheusStats()
 	s.SetCounter("data_error", 7)
 	s.SetCounter("path_delay_ns.60.abs_max", -1500)
-	s.Register(&testCounters{counters: map[string]int64{"ntp.fbclock_synthetic.api.wou_ns": 7}})
+	s.SetCounter("synthetic.ntp.wou_ns.avg.60", 7)
 
 	body, lines := scrape(t, s)
 	for _, want := range []string{
@@ -74,7 +55,7 @@ func TestPrometheusStats(t *testing.T) {
 		"# TYPE ptp_fbclock_clock_data_error gauge",
 		"ptp_fbclock_clock_data_error 7",
 		"ptp_fbclock_clock_path_delay_ns_60_abs_max -1500",
-		"ntp_fbclock_synthetic_api_wou_ns 7",
+		"ptp_fbclock_clock_synthetic_ntp_wou_ns_avg_60 7",
 	} {
 		require.Contains(t, lines, want)
 	}
@@ -98,38 +79,26 @@ func TestPrometheusStatsRoutes(t *testing.T) {
 
 func TestPrometheusStatsReadsOnEachScrape(t *testing.T) {
 	s := NewPrometheusStats()
-	src := &testCounters{counters: map[string]int64{"a": 1}}
-	s.Register(src)
+	s.SetCounter("w_ns", 1)
 	_, lines := scrape(t, s)
-	require.Contains(t, lines, "a 1")
-	require.NotContains(t, lines, "b 2")
-	require.NotContains(t, lines, "ptp_fbclock_clock_w_ns 120")
+	require.Contains(t, lines, "ptp_fbclock_clock_w_ns 1")
 
-	src.set("a", 3)
-	src.set("b", 2)
 	s.SetCounter("w_ns", 120)
 	_, lines = scrape(t, s)
-	require.Contains(t, lines, "a 3")
-	require.Contains(t, lines, "b 2")
 	require.Contains(t, lines, "ptp_fbclock_clock_w_ns 120")
 }
 
-// Two keys with one metric name, or a key that is no metric name: the scrape logs it and serves the rest
+// Two keys with one metric name: the scrape logs the clash and serves the rest
 func TestPrometheusStatsLogsCollectionErrors(t *testing.T) {
-	for name, counters := range map[string]map[string]int64{
-		"clash":   {"a.b": 1, "a_b": 2, "c": 3},
-		"invalid": {"": 1, "c": 3},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var buf bytes.Buffer
-			log.SetOutput(&buf)
-			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-			s := NewPrometheusStats()
-			s.Register(&testCounters{counters: counters})
-			_, lines := scrape(t, s)
-			require.Contains(t, lines, "c 3")
-			require.NotEmpty(t, buf.String())
-		})
-	}
+	s := NewPrometheusStats()
+	s.SetCounter("a.b", 1)
+	s.SetCounter("a_b", 2)
+	s.SetCounter("c", 3)
+	_, lines := scrape(t, s)
+	require.Contains(t, lines, "ptp_fbclock_clock_c 3")
+	require.Contains(t, buf.String(), "ptp_fbclock_clock_a_b")
 }
