@@ -1032,6 +1032,12 @@ func (s *Daemon) Run(ctx context.Context) error {
 	if v3 != nil {
 		go s.populateNTPDataV3(ctx, &ChronyFetcher{}, v3)
 	}
+	// with JSON fbagent runs the synthetic itself, with ptpcheck
+	if s.cfg.Prometheus {
+		for _, syn := range s.synthetics() {
+			go syn.run(ctx)
+		}
+	}
 	if s.sources&fbclock.SourcePTP == 0 {
 		if v3 == nil {
 			return errors.New("nothing to write without PTP: fbclock data v3 didn't open")
