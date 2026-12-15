@@ -41,22 +41,32 @@ func NewJSONStats() *JSONStats {
 
 // Start runs http server, exiting if it cannot bind the port
 func (s *JSONStats) Start(monitoringport int) {
+	s.serve(mustListen(monitoringport))
+}
+
+// mustListen binds the monitoring port, exiting if it cannot
+func mustListen(monitoringport int) net.Listener {
 	l, err := listen(monitoringport)
 	if err != nil {
 		log.Fatalf("Failed to start listener: %v", err)
 	}
-	s.serve(l)
+	return l
 }
 
 func listen(monitoringport int) (net.Listener, error) {
 	addr := fmt.Sprintf(":%d", monitoringport)
-	log.Infof("Starting http json server on %s", addr)
+	log.Infof("Starting http stats server on %s", addr)
 	return net.Listen("tcp", addr)
 }
 
 func (s *JSONStats) serve(l net.Listener) {
+	runServer(l, s.handler())
+}
+
+// runServer serves h on l, exiting if it cannot
+func runServer(l net.Listener, h http.Handler) {
 	server := &http.Server{
-		Handler:      s.handler(),
+		Handler:      h,
 		ReadTimeout:  time.Second,
 		WriteTimeout: time.Second,
 	}
@@ -74,6 +84,11 @@ func (s *JSONStats) handler() http.Handler {
 
 // GetCounters returns all counters with process stats, named as fb303 exports them
 func (s *JSONStats) GetCounters() map[string]int64 {
+	return counters(s.Stats)
+}
+
+// counters is every counter of s under clock., with the process stats, named as fb303 exports them
+func counters(s Stats) map[string]int64 {
 	res := map[string]int64{
 		"go.runtime.num_goroutines": int64(runtime.NumGoroutine()),
 	}
