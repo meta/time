@@ -6,11 +6,19 @@
 ![GitHub go.mod Go version](https://img.shields.io/github/go-mod/go-version/facebook/time)
 [![GoDoc](https://pkg.go.dev/badge/github.com/facebook/time?status.svg)](https://pkg.go.dev/github.com/facebook/time?tab=doc)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![COPR](https://copr.fedorainfracloud.org/coprs/g/meta/time/package/facebook-time/status_image/last_build.png)](https://copr.fedorainfracloud.org/coprs/g/meta/time/)
 
 # Contents
 
+- [Installation](#Installation)
 - [Documentation](#Documentation)
 - [License](#License)
+
+## Installation
+
+Fedora and EPEL package each tool as its own RPM, built from [facebook-time](https://src.fedoraproject.org/rpms/facebook-time): `caliper`, `calnex`, `fbclock`, `ntpcheck`, `ntpresponder`, `ntripper`, `pshark`, `ptp4u`, `ptpcheck`, `sa53`, `sptp` and `ziffy`. On RHEL and CentOS, enable EPEL first. For example:
+
+    sudo dnf install ptp4u sptp
 
 ## Documentation
 
