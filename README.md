@@ -6,7 +6,7 @@
 ![GitHub go.mod Go version](https://img.shields.io/github/go-mod/go-version/facebook/time)
 [![GoDoc](https://pkg.go.dev/badge/github.com/facebook/time?status.svg)](https://pkg.go.dev/github.com/facebook/time?tab=doc)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![COPR](https://copr.fedorainfracloud.org/coprs/g/meta/time/package/facebook-time/status_image/last_build.png)](https://copr.fedorainfracloud.org/coprs/g/meta/time/)
+[![COPR](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3D%2540meta%26projectname%3Dtime%26packagename%3Dfacebook-time%26with_latest_build%3DTrue&query=%24.builds.latest.state&label=COPR)](https://copr.fedorainfracloud.org/coprs/g/meta/time/)
 
 # Contents
 
