@@ -31,6 +31,8 @@ import (
 	"github.com/facebook/time/calnex/api"
 	"github.com/facebook/time/calnex/calnextest"
 	"github.com/facebook/time/calnex/config"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -242,6 +244,28 @@ func TestWithConfigUsesConfiguredTarget(t *testing.T) {
 			Normal: &NormalData{Channel: "VP1", Target: "fd00::2", Protocol: "NTP", Source: host},
 		},
 	}, l.entries)
+}
+
+func TestWithConfigWarnsForUnreportedChannel(t *testing.T) {
+	// VP2 is missing, VP17 is reported without samples
+	measure := map[api.Channel]config.MeasureConfig{
+		api.ChannelC:    {Target: "fd00::1", Probe: api.ProbePPS},
+		api.ChannelVP1:  {Target: "fd00::2", Probe: api.ProbeNTP},
+		api.ChannelVP2:  {Target: "fd00::4", Probe: api.ProbeNTP},
+		api.ChannelVP17: {Target: "fd00::3", Probe: api.ProbePTP},
+	}
+	host := calnextest.Device(t, map[string]string{"/api/fetch/meta": sampleMeasurements})
+	l := &recorder{}
+
+	hooks := log.StandardLogger().ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(hooks) })
+	logs := logtest.NewGlobal()
+
+	require.NoError(t, WithConfig(host, true, false, measure, l))
+	require.Equal(t, map[string]string{"C": "fd00::1", "VP1": "fd00::2"}, l.targets())
+	require.Len(t, logs.AllEntries(), 1)
+	require.Equal(t, log.WarnLevel, logs.LastEntry().Level)
+	require.Contains(t, logs.LastEntry().Message, "channel VP2")
 }
 
 func TestWithConfigChannelNotInConfig(t *testing.T) {

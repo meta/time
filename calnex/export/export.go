@@ -138,7 +138,9 @@ func exportSingleRequest(source string, insecureTLS bool, measure map[api.Channe
 	}
 
 	var errs []error
+	reported := make(map[api.Channel]bool, len(measurements.Channels))
 	for _, measured := range measurements.Channels {
+		reported[measured.Channel] = true
 		// Use the config target, the device reports incomplete ones
 		mc := measure[measured.Channel]
 		// The samples are already consumed, export them and report the stale config
@@ -160,6 +162,13 @@ func exportSingleRequest(source string, insecureTLS bool, measure map[api.Channe
 
 		for _, sample := range measured.Samples {
 			l.PrintEntry(entryFromSample(sample, string(measured.Channel), target, string(measured.Probe), source))
+		}
+	}
+
+	// The per channel export warned for a configured channel it could not read
+	for _, ch := range slices.Sorted(maps.Keys(measure)) {
+		if !reported[ch] {
+			log.Warnf("%s: channel %s is in the config but the device does not report it", source, ch)
 		}
 	}
 
