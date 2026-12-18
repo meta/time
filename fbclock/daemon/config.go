@@ -46,7 +46,7 @@ type Config struct {
 	BootDelay                      time.Duration // postpone startup by this time after boot
 	EnableDataV2                   bool          // enable fbclock data v2
 	EnableDataV3                   bool          // also write fbclock data v3, /run/fbclock/data
-	GradualWindow                  bool          // publish a widened window from the first sample after restart (default off)
+	GradualWindow                  bool          // publish a widened window from warmupMinSamples after restart (default off)
 	TimingStats                    bool          // report timing stats, for now how long data v2 writes keep the primary section mid-write (default off)
 	Prometheus                     bool          // serve the stats to Prometheus instead of JSON and run the fbclock synthetic (default off)
 	MaxDriftRate                   float64       // floor for chronyd's holdover multiplier, in PPM
@@ -76,10 +76,14 @@ func (c *Config) EvalAndValidate() error {
 	if err := c.Math.Prepare(); err != nil {
 		return err
 	}
-	// Fail closed: -gradualwindow relaxes the publish gate to n=2, so a custom -w without k would apply a
-	// flat 4.0 to a 2-sample stddev. Require k in the W expression.
+	// Fail closed: -gradualwindow relaxes the publish gate to warmupMinSamples, so a custom -w without k would
+	// apply a flat 4.0 to a 4-sample stddev. Require k in the W expression.
 	if c.GradualWindow && !slices.Contains(c.Math.wExpr.Vars(), "k") {
 		return fmt.Errorf("bad config: 'gradualwindow' requires the W expression to reference 'k' (got %q)", c.Math.W)
+	}
+	// a ring smaller than the warm-up gate would publish below it, down to one sample with no spread or drift
+	if c.GradualWindow && c.RingSize < warmupMinSamples {
+		return fmt.Errorf("bad config: 'gradualwindow' requires 'ringsize' >= %d (got %d)", warmupMinSamples, c.RingSize)
 	}
 	// with no floor a zero chronyd skew gives ntp a holdover rate of zero, and a bound that
 	// never widens under-reports once chronyd stops answering

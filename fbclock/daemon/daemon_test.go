@@ -726,6 +726,63 @@ func TestDaemonDoWorkUnknownAccuracy(t *testing.T) {
 	require.Equal(t, want, s.state.getLastStoredData())
 }
 
+func readDataV1(t *testing.T, shm *fbclock.Shm) *fbclock.Data {
+	t.Helper()
+	shmp, err := fbclock.MmapShmpDataV1(shm.File.Fd())
+	require.NoError(t, err)
+	got, err := fbclock.ReadFBClockDataV1(shmp)
+	require.NoError(t, err)
+	return got
+}
+
+func TestDaemonDoWorkKeepsAnchorThroughRejectedWarmupSample(t *testing.T) {
+	const ingressTimeNS = 1647359186979431900
+	cfg := &Config{
+		PTPClientAddress: "/tmp/fbclock-test",
+		RingSize:         30,
+		Interval:         time.Second,
+		GradualWindow:    true,
+		Math:             Math{M: MathDefaultM, W: MathDefaultW, Drift: MathDefaultDrift},
+	}
+	require.NoError(t, cfg.EvalAndValidate())
+	s := newTestDaemon(cfg, stats.NewStats())
+	s.getPHCTime = func() (time.Time, error) { return time.Unix(0, ingressTimeNS+int64(5*time.Second)), nil }
+	shm, err := fbclock.OpenFBClockShmCustomVer(filepath.Join(t.TempDir(), "data_v1"), 1)
+	require.NoError(t, err)
+	defer shm.Close()
+
+	// the previous sidecar's anchor, still inside the readers' extrapolation limit
+	prev := &fbclock.Data{IngressTimeNS: ingressTimeNS - int64(time.Second), ErrorBoundNS: 300, HoldoverMultiplierNS: 100}
+	require.NoError(t, fbclock.StoreFBClockDataV1(shm.File.Fd(), *prev))
+
+	samples := make([]*DataPoint, 5)
+	for i := range samples {
+		samples[i] = &DataPoint{
+			IngressTimeNS:     ingressTimeNS + int64(i)*int64(time.Second),
+			MasterOffsetNS:    float64(20 + i*3),
+			PathDelayNS:       213,
+			FreqAdjustmentPPB: float64(212131 + i),
+			ClockAccuracyNS:   100,
+			ServoState:        int(servo.StateLocked),
+		}
+	}
+	samples[2].ServoState = int(servo.StateJump)
+
+	require.NoError(t, s.doWork(shm, samples[0]))
+	require.NoError(t, s.doWork(shm, samples[1]))
+	require.ErrorIs(t, s.doWork(shm, samples[2]), errCorrectness)
+	require.Nil(t, s.state.getLastStoredData(), "a rejected warm-up sample after an accepted one must not be stored")
+	require.Equal(t, prev, readDataV1(t, shm))
+
+	// two more locked samples make four accepted, the first window
+	require.NoError(t, s.doWork(shm, samples[3]))
+	require.Equal(t, prev, readDataV1(t, shm))
+	require.NoError(t, s.doWork(shm, samples[4]))
+	got := readDataV1(t, shm)
+	require.Equal(t, samples[4].IngressTimeNS, got.IngressTimeNS)
+	require.Less(t, got.ErrorBoundNS, uint64(math.MaxUint32))
+}
+
 func TestPublishRawDataPointGauges(t *testing.T) {
 	accepted := DataPoint{
 		IngressTimeNS:     1647359186979431900,
@@ -869,10 +926,9 @@ func TestCoeffV2(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestDaemonGradualWindowFromN2 verifies that with GradualWindow on the daemon skips n=1 and publishes
-// from n=2 (with the precomputed tolerance factor), and that with the flag off the same formula keeps
-// today's "nothing until the ring is full" behavior.
-func TestDaemonGradualWindowFromN2(t *testing.T) {
+// TestDaemonGradualWindowFromN4 checks GradualWindow publishes from n=4 and nothing before, and that flag off
+// still publishes nothing until the ring is full.
+func TestDaemonGradualWindowFromN4(t *testing.T) {
 	makeCfg := func(gradual bool) *Config {
 		cfg := &Config{
 			PTPClientAddress: "/tmp/fbclock-test",
@@ -902,16 +958,16 @@ func TestDaemonGradualWindowFromN2(t *testing.T) {
 		}
 	}
 
-	// Flag ON: n=1 is skipped; publishes from n=2; window stays under the uint32 sentinel.
+	// Flag ON: n=1..3 are skipped; publishes from n=4; window stays under the uint32 sentinel.
 	dOn := newTestDaemon(makeCfg(true), stats.NewStats())
 	for i := range 30 {
 		shmData, err := dOn.calculateSHMData(sample(i))
-		if i == 0 {
-			require.Error(t, err, "n=1 must be skipped (stddev=0, no margin)")
+		if i < 3 {
+			require.ErrorIsf(t, err, errNotEnoughData, "n=%d must be skipped", i+1)
 			require.Nil(t, shmData)
 			continue
 		}
-		require.NoErrorf(t, err, "gradual window should publish from n=2 (i=%d)", i)
+		require.NoErrorf(t, err, "gradual window should publish from n=4 (i=%d)", i)
 		require.NotNil(t, shmData)
 		require.Greater(t, shmData.ErrorBoundNS, uint64(0))
 		require.Less(t, shmData.ErrorBoundNS, uint64(math.MaxUint32), "window must never reach the uint32 WOU sentinel")

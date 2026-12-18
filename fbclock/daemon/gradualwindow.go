@@ -54,6 +54,10 @@ const (
 	// samples. Higher = wider early window; anchored away at the full ring (k(RingSize) == coverageZP for
 	// any value). Hardcoded like coverageZP; 0.9999 is deliberately conservative and stays finite below 1.
 	warmupConfidence = 0.9999
+
+	// warmupMinSamples is the sample count of the first window after a restart: k(4) is 72 where k(2) is
+	// 23480, and readers extrapolate the previous sidecar's data for up to 10 s meanwhile
+	warmupMinSamples = 4
 )
 
 // Numerical-method constants for computing k(n) (see exactFactor); tuning only, not the operating point.

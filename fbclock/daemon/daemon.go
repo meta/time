@@ -316,8 +316,9 @@ func (s *Daemon) calcW() (float64, error) {
 	ms := s.state.takeM(s.cfg.RingSize)
 	minN := s.cfg.RingSize
 	if s.cfg.GradualWindow {
-		// Publish from n=2 (skip n=1: stddev is 0). len(ms) <= RingSize, so flag-off keeps today's gate.
-		minN = 2
+		// Publish from warmupMinSamples (EvalAndValidate rejects smaller rings), not a full ring. len(ms) <= RingSize,
+		// so flag-off keeps today's gate.
+		minN = warmupMinSamples
 	}
 	if len(ms) < minN {
 		return 0, fmt.Errorf("%w getting W: want >= %d, got %d", errNotEnoughData, minN, len(ms))
@@ -353,8 +354,8 @@ func (s *Daemon) calcDriftPPB() (float64, error) {
 	minN := s.cfg.RingSize
 	if s.cfg.GradualWindow {
 		// Relax with the W gate: drift has no factor, but if it still required a full ring doWork would
-		// swallow the error and publish nothing. At n=2 freqchangeabs has one value.
-		minN = 2
+		// swallow the error and publish nothing.
+		minN = warmupMinSamples
 	}
 	if len(lastN) < minN {
 		return 0, fmt.Errorf("%w calculating drift: want >= %d, got %d", errNotEnoughData, minN, len(lastN))
@@ -444,8 +445,9 @@ func (s *Daemon) doWork(shm *fbclock.Shm, data *DataPoint) error {
 	}
 	// store everything in shared memory
 	d, err := s.calculateSHMData(data)
-	if errors.Is(err, errCorrectness) && s.state.lastBoundedData() == nil {
-		// nothing to hold over from yet: publish a bound readers refuse ("WOU is too big") instead of no shm at all
+	if errors.Is(err, errCorrectness) && s.state.lastBoundedData() == nil && len(s.state.takeDataPoint(1)) == 0 {
+		// no sample accepted yet: publish a bound readers refuse ("WOU is too big") instead of no shm at all. After one,
+		// a rejected warm-up sample is dropped so readers keep holding over the previous sidecar's anchor
 		d = &fbclock.Data{IngressTimeNS: data.IngressTimeNS, ErrorBoundNS: math.MaxUint32}
 		s.state.setLastStoredData(d)
 		return errors.Join(err, fbclock.StoreFBClockDataV1(shm.File.Fd(), *d))

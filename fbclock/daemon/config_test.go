@@ -85,9 +85,8 @@ func TestConfigBuildsKFactors(t *testing.T) {
 	require.Len(t, cfg.kFactors, cfg.RingSize+1)
 }
 
-// TestConfigGradualWindowRequiresK locks the fail-closed guard: with GradualWindow on, a W formula that
-// never references k is rejected at parse (it would apply a flat 4.0 to a 2-sample stddev); the default W
-// (which uses k) is accepted; and with the flag off the same k-less formula is fine.
+// TestConfigGradualWindowRequiresK checks GradualWindow rejects a W without k (a flat 4.0 on a 4-sample stddev),
+// accepts the default W, and that flag off accepts the k-less W.
 func TestConfigGradualWindowRequiresK(t *testing.T) {
 	const wNoK = "mean(m, 100) + 4.0 * stddev(m, 100)"
 	makeCfg := func(gradual bool, w string) *Config {
@@ -107,6 +106,41 @@ func TestConfigGradualWindowRequiresK(t *testing.T) {
 	require.Error(t, makeCfg(true, wNoK).EvalAndValidate(), "gradualwindow + W without k must fail closed")
 	require.NoError(t, makeCfg(true, MathDefaultW).EvalAndValidate(), "gradualwindow + default W (has k) must pass")
 	require.NoError(t, makeCfg(false, wNoK).EvalAndValidate(), "flag off + W without k must pass")
+}
+
+func TestConfigGradualWindowRequiresWarmupRing(t *testing.T) {
+	testCases := []struct {
+		name     string
+		ringSize int
+		gradual  bool
+		wantErr  bool
+	}{
+		{name: "OneSlotGradual", ringSize: 1, gradual: true, wantErr: true},
+		{name: "BelowGateGradual", ringSize: warmupMinSamples - 1, gradual: true, wantErr: true},
+		{name: "AtGateGradual", ringSize: warmupMinSamples, gradual: true},
+		{name: "OneSlotFlagOff", ringSize: 1},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{
+				PTPClientAddress: "/tmp/fbclock-test",
+				RingSize:         tc.ringSize,
+				Interval:         time.Second,
+				GradualWindow:    tc.gradual,
+				Math: Math{
+					M:     MathDefaultM,
+					W:     MathDefaultW,
+					Drift: MathDefaultDrift,
+				},
+			}
+			err := cfg.EvalAndValidate()
+			if tc.wantErr {
+				require.ErrorContains(t, err, "'gradualwindow' requires 'ringsize' >= 4")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 // TestConfigMaxDriftRate checks the NTP holdover floor is positive whenever -v3
