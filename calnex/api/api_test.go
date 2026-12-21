@@ -514,25 +514,25 @@ func TestFetchInstumentStatus(t *testing.T) {
 	cm[ChannelONE] = ChannelStatus{
 		Progress: -1,
 		Slot:     "1",
-		State:    "Ready",
+		State:    StateReady,
 		Type:     "10G Packet Module (V2)",
 	}
 	cm[ChannelTWO] = ChannelStatus{
 		Progress: -1,
 		Slot:     "1",
-		State:    "Ready",
+		State:    StateReady,
 		Type:     "10G Packet Module (V2)",
 	}
 	cm[ChannelC] = ChannelStatus{
 		Progress: -1,
 		Slot:     "C",
-		State:    "Ready",
+		State:    StateReady,
 		Type:     "Clock Module",
 	}
 	cm[ChannelD] = ChannelStatus{
 		Progress: -1,
 		Slot:     "C",
-		State:    "Ready",
+		State:    StateReady,
 		Type:     "Clock Module",
 	}
 
@@ -543,7 +543,7 @@ func TestFetchInstumentStatus(t *testing.T) {
 			"2",
 		},
 		Progress: -1,
-		State:    "Ready",
+		State:    StateReady,
 		Type:     "Packet Module (V2)",
 	}
 	mm[ChannelC] = ModuleStatus{
@@ -552,7 +552,7 @@ func TestFetchInstumentStatus(t *testing.T) {
 			"D",
 		},
 		Progress: -1,
-		State:    "Ready",
+		State:    StateReady,
 		Type:     "Clock Module",
 	}
 	expected := &InstrumentStatus{

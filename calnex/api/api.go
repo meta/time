@@ -69,7 +69,7 @@ type ChannelStatus struct {
 	Progress int
 	QSFP     TransceiverStatus
 	Slot     string
-	State    string
+	State    State
 	Type     string
 }
 
@@ -77,9 +77,32 @@ type ChannelStatus struct {
 type ModuleStatus struct {
 	Channels []string
 	Progress int
-	State    string
+	State    State
 	Type     string
 }
+
+// State is a Calnex channel or module state
+type State string
+
+// Calnex channel and module states
+const (
+	StateMeasuring              State = "Measuring"
+	StateReady                  State = "Ready"
+	StateReadyForMeasurement    State = "ReadyForMeasurement"
+	StateWaitForManagedModules  State = "WaitForManagedModules"
+	StatePowerReset             State = "PowerReset"
+	StateDetectingModule        State = "DetectingModule"
+	StateInitiatingDownload     State = "InitiatingDownload"
+	StateDownloadingNewVersion  State = "DownloadingNewVersion"
+	StateInstallingNewVersion   State = "InstallingNewVersion"
+	StateCheckingUpdateVersion  State = "CheckingUpdateVersion"
+	StateSetInitialBaudRate     State = "SetInitialBaudRate"
+	StateWaitingForDependencies State = "WaitingForDependencies"
+	StateApplyLicences          State = "ApplyLicences"
+	StateRequestSettings        State = "RequestSettings"
+	StateApplyingSettings       State = "ApplyingSettings"
+	StateFetchingSettings       State = "FetchingSettings"
+)
 
 // Result is a struct representing Calnex result JSON response
 type Result struct {

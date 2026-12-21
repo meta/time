@@ -24,10 +24,12 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/facebook/time/calnex/api"
+	"github.com/facebook/time/calnex/calnextest"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -195,6 +197,215 @@ func TestFirmwareInProgress(t *testing.T) {
 	started, err := up.Firmware(parsed.Host, true, fw, true, false)
 	require.NoError(t, err)
 	require.False(t, started)
+}
+
+func TestFirmwareInstrumentStatus(t *testing.T) {
+	const (
+		current = "2.25.1.0.10247-20261215"
+		old     = "2.25.0.0.10222-20260713"
+	)
+	filepath := path.Join(t.TempDir(), "calnex_combined_fw_R25.1.0.tar")
+	require.NoError(t, os.WriteFile(filepath, nil, 0600))
+	fw, err := NewOSSFW(filepath)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name string
+		// instrument status body, empty for a 503
+		status           string
+		firmware         string
+		force            bool
+		wantStarted      bool
+		wantErr          bool
+		wantErrIs        error
+		wantVersionReads int32
+		wantPushes       int32
+	}{
+		{
+			name:     "upgrade in progress with force",
+			status:   `{"Channels":{"1":{"Progress":42,"State":"DownloadingNewVersion"}}}`,
+			firmware: current,
+			force:    true,
+		},
+		{
+			name:     "module download starting with old firmware",
+			status:   `{"Channels":{"1":{"Progress":-1,"State":"InitiatingDownload"}}}`,
+			firmware: old,
+		},
+		{
+			name:     "module installing with force",
+			status:   `{"Channels":{"1":{"Progress":-1,"State":"InstallingNewVersion"}}}`,
+			firmware: current,
+			force:    true,
+		},
+		{
+			name:     "module installing without progress with force",
+			status:   `{"Channels":{"1":{"State":"InstallingNewVersion"}}}`,
+			firmware: current,
+			force:    true,
+		},
+		{
+			name:     "module installing with null progress with force",
+			status:   `{"Channels":{"1":{"Progress":null,"State":"InstallingNewVersion"}}}`,
+			firmware: current,
+			force:    true,
+		},
+		{
+			name:     "module installing at 0% with force",
+			status:   `{"Channels":{"1":{"Progress":0,"State":"InstallingNewVersion"}}}`,
+			firmware: current,
+			force:    true,
+		},
+		{
+			name:     "module requesting settings with force",
+			status:   `{"Channels":{"1":{"Progress":-1,"State":"RequestSettings"}}}`,
+			firmware: current,
+			force:    true,
+		},
+		{
+			name:             "waiting for time of day with old firmware",
+			status:           `{"Channels":{"1":{"Progress":-1,"State":"WaitForTimeOfDay"}}}`,
+			firmware:         old,
+			wantStarted:      true,
+			wantVersionReads: 1,
+			wantPushes:       1,
+		},
+		{
+			name:             "waiting for link up with force",
+			status:           `{"Channels":{"1":{"Progress":-1,"State":"WaitingForLinkUp"}}}`,
+			firmware:         current,
+			force:            true,
+			wantStarted:      true,
+			wantVersionReads: 1,
+			wantPushes:       1,
+		},
+		{
+			name:             "upgrade finished with current firmware",
+			status:           `{"Channels":{"1":{"Progress":-1,"State":"ReadyForMeasurement"}}}`,
+			firmware:         current,
+			wantVersionReads: 1,
+		},
+		{
+			name:     "status unavailable with force",
+			firmware: old,
+			force:    true,
+			wantErr:  true,
+		},
+		{
+			name:             "recovery mode with current firmware",
+			status:           `{"Channels":null,"Modules":null,"isRecoveryMode":true}`,
+			firmware:         current,
+			wantErr:          true,
+			wantErrIs:        ErrRecoveryMode,
+			wantVersionReads: 1,
+		},
+		{
+			name:             "idle with old firmware",
+			status:           `{"Channels":{"1":{"Progress":-1,"State":"Measuring"}}}`,
+			firmware:         old,
+			wantStarted:      true,
+			wantVersionReads: 1,
+			wantPushes:       1,
+		},
+		{
+			name:             "no channel 1 with force",
+			status:           `{"Channels":{"C":{"Progress":-1,"State":"ReadyForMeasurement"}}}`,
+			firmware:         old,
+			force:            true,
+			wantStarted:      true,
+			wantVersionReads: 1,
+			wantPushes:       1,
+		},
+		{
+			name:             "fault without progress with force",
+			status:           `{"Channels":{"1":{"State":"Fault"}}}`,
+			firmware:         old,
+			force:            true,
+			wantStarted:      true,
+			wantVersionReads: 1,
+			wantPushes:       1,
+		},
+		{
+			name:             "fault with null progress with force",
+			status:           `{"Channels":{"1":{"Progress":null,"State":"Fault"}}}`,
+			firmware:         old,
+			force:            true,
+			wantStarted:      true,
+			wantVersionReads: 1,
+			wantPushes:       1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			device := calnextest.Handler(map[string]string{
+				"/api/instrument/status": tc.status,
+				"/api/version":           fmt.Sprintf(`{"firmware":%q}`, tc.firmware),
+				"/api/getstatus":         `{"measurementActive":false}`,
+				"/api/updatefirmware":    `{"result":true}`,
+			})
+			var statusReads, versionReads, pushes atomic.Int32
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/instrument/status":
+					statusReads.Add(1)
+					if tc.status == "" {
+						http.Error(w, "unavailable", http.StatusServiceUnavailable)
+						return
+					}
+				case "/api/version":
+					versionReads.Add(1)
+				case "/api/updatefirmware":
+					pushes.Add(1)
+				}
+				device(w, r)
+			}))
+			defer ts.Close()
+			host := ts.Listener.Addr().String()
+
+			started, err := CalnexUpgrader{}.Firmware(host, true, fw, true, tc.force)
+			require.Equal(t, tc.wantErr, err != nil, "error: %v", err)
+			if tc.wantErrIs != nil {
+				require.ErrorIs(t, err, tc.wantErrIs)
+			}
+			require.Equal(t, tc.wantStarted, started)
+			require.Equal(t, int32(1), statusReads.Load())
+			require.Equal(t, tc.wantVersionReads, versionReads.Load())
+			require.Equal(t, tc.wantPushes, pushes.Load())
+		})
+	}
+}
+
+func TestInProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   bool
+	}{
+		{
+			name:   "module downloading",
+			status: `{"Channels":{"1":{"Progress":42,"State":"DownloadingNewVersion"}}}`,
+			want:   true,
+		},
+		{
+			name:   "waiting for link up without progress",
+			status: `{"Channels":{"1":{"Progress":-1,"State":"WaitingForLinkUp"}}}`,
+		},
+		{
+			name:   "module restarting without progress",
+			status: `{"Channels":{"1":{"Progress":-1,"State":"ApplyingSettings"}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewTLSServer(calnextest.Handler(map[string]string{"/api/instrument/status": tc.status}))
+			defer ts.Close()
+			host := ts.Listener.Addr().String()
+			calnexAPI, err := api.NewAPI(host, true, time.Second)
+			require.NoError(t, err)
+
+			inProgress, err := CalnexUpgrader{}.InProgress(host, calnexAPI)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, inProgress)
+		})
+	}
 }
 
 func TestParallelFirmwareUpgrade(t *testing.T) {

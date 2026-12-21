@@ -32,6 +32,24 @@ import (
 // ErrRecoveryMode is returned when device is in recovery mode
 var ErrRecoveryMode = errors.New("device is in recovery mode")
 
+// channel 1 states while a module downloads, installs and restarts firmware, Progress -1 in most of them.
+// Not WaitForTimeOfDay or WaitingForLinkUp: a measurement stop or a link wait shows them too.
+var upgradeStates = []calnexAPI.State{
+	calnexAPI.StateWaitForManagedModules,
+	calnexAPI.StatePowerReset,
+	calnexAPI.StateDetectingModule,
+	calnexAPI.StateInitiatingDownload,
+	calnexAPI.StateDownloadingNewVersion,
+	calnexAPI.StateInstallingNewVersion,
+	calnexAPI.StateCheckingUpdateVersion,
+	calnexAPI.StateSetInitialBaudRate,
+	calnexAPI.StateWaitingForDependencies,
+	calnexAPI.StateApplyLicences,
+	calnexAPI.StateRequestSettings,
+	calnexAPI.StateApplyingSettings,
+	calnexAPI.StateFetchingSettings,
+}
+
 // FW is an interface of the Firmware Version
 type FW interface {
 	// Version returns latest fw version available
@@ -82,6 +100,11 @@ func (up CalnexUpgrader) InProgress(target string, api *calnexAPI.API) (bool, er
 	if statusErr != nil {
 		return false, statusErr
 	}
+	return inProgress(target, instrumentStatus)
+}
+
+// inProgress is InProgress on an instrument status already read
+func inProgress(target string, instrumentStatus *calnexAPI.InstrumentStatus) (bool, error) {
 	if instrumentStatus.IsRecoveryMode {
 		log.Infof("%s: is in recovery mode", target)
 		return false, ErrRecoveryMode
@@ -94,6 +117,21 @@ func (up CalnexUpgrader) InProgress(target string, api *calnexAPI.API) (bool, er
 	return false, nil
 }
 
+// upgrading reports whether channel 1 is in a state of the firmware upgrade
+func upgrading(target string, instrumentStatus *calnexAPI.InstrumentStatus) bool {
+	channel := instrumentStatus.Channels[calnexAPI.ChannelONE]
+	if !slices.Contains(upgradeStates, channel.State) {
+		return false
+	}
+	// a missing or null Progress decodes as 0
+	if channel.Progress > 0 {
+		log.Infof("%s: update in progress: %s %d%%", target, channel.State, channel.Progress)
+	} else {
+		log.Infof("%s: update in progress: %s", target, channel.State)
+	}
+	return true
+}
+
 // Firmware checks target Calnex firmware version and upgrades if apply is specified.
 // It returns true only if it started an upgrade: false for a device that needs none, a dry run or an error.
 func (up CalnexUpgrader) Firmware(target string, insecureTLS bool, fw FW, apply bool, force bool) (bool, error) {
@@ -102,13 +140,22 @@ func (up CalnexUpgrader) Firmware(target string, insecureTLS bool, fw FW, apply 
 		return false, err
 	}
 
+	instrumentStatus, err := api.FetchInstrumentStatus()
+	if err != nil {
+		return false, err
+	}
+	// the device reports the uploaded version before its modules finish installing it
+	if upgrading(target, instrumentStatus) {
+		return false, nil
+	}
+
 	shouldUpgrade, err := up.ShouldUpgrade(target, api, fw, force)
 	if err != nil {
 		return false, err
 	}
 
 	if !shouldUpgrade {
-		_, err := up.InProgress(target, api)
+		_, err := inProgress(target, instrumentStatus)
 		return false, err
 	}
 

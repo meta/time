@@ -24,12 +24,6 @@ import (
 	"github.com/facebook/time/calnex/api"
 )
 
-const (
-	measuring           = "Measuring"
-	ready               = "Ready"
-	readyForMeasurement = "ReadyForMeasurement"
-)
-
 // Module check
 type Module struct {
 	Remediation Remediation
@@ -58,7 +52,7 @@ func (m *Module) Run(target string, insecureTLS bool) error {
 	}
 
 	for channel, module := range ms.Modules {
-		if module.State != measuring && module.State != ready && module.State != readyForMeasurement {
+		if module.State != api.StateMeasuring && module.State != api.StateReady && module.State != api.StateReadyForMeasurement {
 			return fmt.Errorf("module: failed module %s: state: %s", channel, module.State)
 		}
 	}
