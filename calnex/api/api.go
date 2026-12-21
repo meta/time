@@ -1038,7 +1038,7 @@ func (a *API) postFile(url string, content *os.File) (*Result, error) {
 
 	resp, err := a.Client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send post request with firmware: %w, %s", err, resp.Status)
+		return nil, fmt.Errorf("failed to send post request with firmware: %w", err)
 	}
 	defer resp.Body.Close()
 

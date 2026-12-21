@@ -778,6 +778,30 @@ func TestFetchProblemReport(t *testing.T) {
 	require.Equal(t, expectedReportContent, string(reportContent))
 }
 
+func TestPushVersionConnectionLost(t *testing.T) {
+	fw, err := os.CreateTemp("/tmp", "calnex")
+	require.NoError(t, err)
+	defer fw.Close()
+	defer os.Remove(fw.Name())
+	_, err = fw.WriteString("Hello Calnex!")
+	require.NoError(t, err)
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		require.NoError(t, err)
+		conn.Close()
+	}))
+	defer ts.Close()
+
+	parsed, _ := url.Parse(ts.URL)
+	calnexAPI, err := NewAPI(parsed.Host, true, time.Second)
+	require.NoError(t, err)
+	calnexAPI.Client = ts.Client()
+
+	_, err = calnexAPI.PushVersion(fw.Name())
+	require.ErrorContains(t, err, "failed to send post request with firmware")
+}
+
 func TestPushCert(t *testing.T) {
 	sampleResp := "{\n\"result\" : true,\n\"message\" : \"The API Interface will now be restarted\"\n}"
 	expected := &Result{
