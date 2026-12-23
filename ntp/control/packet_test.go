@@ -226,6 +226,19 @@ func TestNTPControlMsg_GetAssociations(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
+func TestGetAssociationsCountBeyondData(t *testing.T) {
+	msg := NTPControlMsg{
+		NTPControlMsgHead: NTPControlMsgHead{
+			REMOp: MakeREMOp(true, false, false, OpReadStatus),
+			Count: 8,
+		},
+		Data: append(uint16to2x8(1), uint16to2x8(0x9614)...),
+	}
+	got, err := msg.GetAssociations()
+	require.NoError(t, err)
+	require.Equal(t, map[uint16]*PeerStatusWord{1: ReadPeerStatusWord(0x9614)}, got)
+}
+
 func FuzzNormalizeData(f *testing.F) {
 	data_0 := []byte(
 		`version="ntpd 4.2.6p5@1.2349-o Fri Apr 13 12:52:27 UTC 2018 (1)",

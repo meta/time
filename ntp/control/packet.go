@@ -350,7 +350,7 @@ func (n NTPControlMsg) GetAssociations() (map[uint16]*PeerStatusWord, error) {
 	if n.GetOperation() != OpReadStatus {
 		return nil, fmt.Errorf("no peer list supported for operation=%d", n.GetOperation())
 	}
-	for i := 0; i < int(n.Count/4); i++ {
+	for i := range len(n.Data) / 4 {
 		assoc := n.Data[i*4 : i*4+4]                         // 2 uint16 encoded as 4 bytes
 		id := uint16(assoc[0])<<8 | uint16(assoc[1])         // uint16 from 2 uint8
 		peerStatus := uint16(assoc[2])<<8 | uint16(assoc[3]) // ditto

@@ -125,6 +125,37 @@ func TestCommunicateMulti(t *testing.T) {
 	require.Equal(t, expected, p)
 }
 
+func TestCommunicateMultiAssociations(t *testing.T) {
+	fragment := func(more bool, offset uint16, id uint16, peerStatus uint16) *bytes.Buffer {
+		data := append(uint16to2x8(id), uint16to2x8(peerStatus)...)
+		buf := new(bytes.Buffer)
+		require.NoError(t, binary.Write(buf, binary.BigEndian, NTPControlMsgHead{
+			VnMode: vnMode,
+			REMOp:  MakeREMOp(true, false, more, OpReadStatus),
+			Offset: offset,
+			Count:  4,
+		}))
+		buf.Write(data)
+		return buf
+	}
+	conn := newConn([]*bytes.Buffer{
+		fragment(true, 0, 101, 0x9614),
+		fragment(false, 4, 202, 0xf800),
+	})
+	client := NTPClient{Sequence: 1, Connection: conn}
+	p, err := client.Communicate(&NTPControlMsgHead{
+		VnMode: vnMode,
+		REMOp:  OpReadStatus,
+	})
+	require.NoError(t, err)
+	assocs, err := p.GetAssociations()
+	require.NoError(t, err)
+	require.Equal(t, map[uint16]*PeerStatusWord{
+		101: ReadPeerStatusWord(0x9614),
+		202: ReadPeerStatusWord(0xf800),
+	}, assocs)
+}
+
 // Test that a response whose Count field exceeds the octets we actually
 // received is rejected, instead of being padded out or read past the buffer
 func TestCommunicateBadCount(t *testing.T) {
