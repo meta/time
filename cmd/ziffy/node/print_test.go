@@ -57,6 +57,39 @@ func TestComputeInfo(t *testing.T) {
 	}
 }
 
+func TestComputeInfoRouteWithoutNextHop(t *testing.T) {
+	c := &Config{}
+	cfThold := ptp.NewCorrection(250)
+	sw := func(hop int, cf float64) SwitchTrafficInfo {
+		return SwitchTrafficInfo{ip: strconv.Itoa(hop), hop: hop, corrField: ptp.NewCorrection(cf)}
+	}
+	// hop 2 did not reply on this route, so it has no CF for the switch at hop 1
+	gap := &PathInfo{switches: []SwitchTrafficInfo{sw(1, 0), sw(3, 1000)}}
+	slow := &PathInfo{switches: []SwitchTrafficInfo{sw(1, 0), sw(2, 600), sw(3, 1000)}}
+	fast := &PathInfo{switches: []SwitchTrafficInfo{sw(1, 0), sw(2, 400), sw(3, 1000)}}
+
+	for name, routes := range map[string][]*PathInfo{
+		"gap first":  {gap, slow, fast},
+		"gap middle": {slow, gap, fast},
+		"gap last":   {slow, fast, gap},
+		"two gaps":   {gap, gap, slow, fast},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := computeInfo(c, routes, cfThold)[keyPair{"1", 1}]
+			require.Equal(t, len(routes), got.routes)
+			require.Equal(t, tcTrue, int(got.tcEnable))
+			require.Equal(t, ptp.NewCorrection(500), got.avgCF)
+			require.Equal(t, ptp.NewCorrection(600), got.maxCF)
+			require.Equal(t, ptp.NewCorrection(400), got.minCF)
+		})
+	}
+
+	// no route has a CF for the switch
+	got := computeInfo(c, []*PathInfo{gap, gap}, cfThold)[keyPair{"1", 1}]
+	require.Equal(t, 2, got.routes)
+	require.Equal(t, tcNA, int(got.tcEnable))
+}
+
 func TestGetHostNoPrefix(t *testing.T) {
 	require.Equal(t, "localhost", getHostNoPrefix("eth1.localhost"))
 	require.Equal(t, "localhost", getHostNoPrefix("eth1-432.localhost"))
