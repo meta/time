@@ -32,7 +32,7 @@ int fbclock_gettime_past_utc(fbclock_lib* lib, int64_t ts_realtime_ns, fbclock_t
 As a preprequisite, you need working PTP client set up with [**ptp4l**](https://linuxptp.sourceforge.net/), using hardware timestamps.
 **This requires a NIC with PHC support**.
 
-- build the daemon `go build github.com/facebook/time/fbclock/daemon`
+- build the daemon `go build github.com/facebook/time/cmd/fbclock-daemon`
 - run it as root (it needs permissions to talk to ptp4l, and get frequency from PHC)
 - build the client CLI (`go build github.com/facebook/time/cmd/ptpcheck`), run `ptpcheck fbclock` to exercise the API and get the current PHC time
 
