@@ -404,6 +404,61 @@ func TestReadSyncDelayReuseZeroAlloc(t *testing.T) {
 	}))
 }
 
+func TestUnmarshalResetsTLVs(t *testing.T) {
+	t.Run("Announce", func(t *testing.T) {
+		withTLV, err := Bytes(&Announce{
+			Header: Header{
+				SdoIDAndMsgType: NewSdoIDAndMsgType(MessageAnnounce, 0),
+				Version:         Version,
+				MessageLength:   76,
+			},
+			TLVs: []TLV{&PathTraceTLV{
+				TLVHead:      TLVHead{TLVType: TLVPathTrace, LengthField: 8},
+				PathSequence: []ClockIdentity{0x0102030405060708},
+			}},
+		})
+		require.NoError(t, err)
+		withoutTLV, err := Bytes(&Announce{
+			Header: Header{
+				SdoIDAndMsgType: NewSdoIDAndMsgType(MessageAnnounce, 0),
+				Version:         Version,
+				MessageLength:   64,
+			},
+		})
+		require.NoError(t, err)
+
+		var packet Announce
+		for range 100 {
+			require.NoError(t, packet.UnmarshalBinary(withTLV))
+			require.Len(t, packet.TLVs, 1)
+			require.LessOrEqual(t, cap(packet.TLVs), 1)
+		}
+		require.NoError(t, packet.UnmarshalBinary(withoutTLV))
+		require.Empty(t, packet.TLVs)
+	})
+
+	t.Run("SyncDelayReq", func(t *testing.T) {
+		withTLV := []byte{1, 18, 0, 50, 0, 0, 36, 0, 0, 0, 0, 0, 6, 32, 0, 2, 0, 0, 0, 0, 184, 206, 246, 255, 254, 68, 148, 144, 0, 1, 149, 17, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 7, 0, 2, 16, 146, 0, 0}
+		withoutTLV, err := Bytes(&SyncDelayReq{
+			Header: Header{
+				SdoIDAndMsgType: NewSdoIDAndMsgType(MessageSync, 1),
+				Version:         Version,
+				MessageLength:   44,
+			},
+		})
+		require.NoError(t, err)
+
+		var packet SyncDelayReq
+		for range 100 {
+			require.NoError(t, packet.UnmarshalBinary(withTLV))
+			require.Len(t, packet.TLVs, 1)
+			require.LessOrEqual(t, cap(packet.TLVs), 1)
+		}
+		require.NoError(t, packet.UnmarshalBinary(withoutTLV))
+		require.Empty(t, packet.TLVs)
+	})
+}
+
 func BenchmarkWriteSync(b *testing.B) {
 	p := &SyncDelayReq{
 		Header: Header{
