@@ -239,6 +239,7 @@ func (p *Announce) UnmarshalBinary(b []byte) error {
 	pos := n + 30
 	// unmarshal TLVs if present
 	var err error
+	p.TLVs = p.TLVs[:0]
 	p.TLVs, err = readTLVs(p.TLVs, int(p.MessageLength)-pos, b[pos:])
 	if err != nil {
 		return err
@@ -299,6 +300,7 @@ func (p *SyncDelayReq) UnmarshalBinary(b []byte) error {
 
 	pos := headerSize + 10
 	var err error
+	p.TLVs = p.TLVs[:0]
 	p.TLVs, err = readTLVs(p.TLVs, int(p.MessageLength)-pos, b[pos:])
 	return err
 }
