@@ -516,6 +516,9 @@ func BytesTo(p BinaryMarshalerTo, buf []byte) (int, error) {
 		return 0, err
 	}
 	// add two zero bytes
+	if len(buf) < n+TrailingBytes {
+		return 0, fmt.Errorf("not enough buffer to write trailing bytes: need %d, have %d", n+TrailingBytes, len(buf))
+	}
 	buf[n] = 0x0
 	buf[n+1] = 0x0
 	return n + 2, nil

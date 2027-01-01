@@ -18,6 +18,7 @@ package protocol
 
 import (
 	"encoding/binary"
+	"fmt"
 	"testing"
 	"time"
 
@@ -66,6 +67,17 @@ func TestBytesTo(t *testing.T) {
 		_, err := BytesTo(packet, buf)
 		require.Error(t, err)
 	})
+	for _, size := range []int{44, 45} {
+		t.Run(fmt.Sprintf("trailing bytes do not fit in %d-byte buffer", size), func(t *testing.T) {
+			var n int
+			var err error
+			require.NotPanics(t, func() {
+				n, err = BytesTo(packet, make([]byte, size))
+			})
+			require.Error(t, err)
+			require.Zero(t, n)
+		})
+	}
 	t.Run("just enough buffer", func(t *testing.T) {
 		buf := make([]byte, len(b))
 		l, err := BytesTo(packet, buf)
