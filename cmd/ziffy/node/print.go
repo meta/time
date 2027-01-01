@@ -175,7 +175,13 @@ func computeInfo(c *Config, routes []*PathInfo, cfThreshold ptp.Correction) map[
 				}
 			} else {
 				discovered[pair].routes++
-				if !last {
+				if !last && discovered[pair].last {
+					// no earlier route has a CF for this switch, so this is its first sample
+					discovered[pair].last = false
+					discovered[pair].totalCF = corrField
+					discovered[pair].maxCF = corrField
+					discovered[pair].minCF = corrField
+				} else if !last {
 					discovered[pair].totalCF += corrField
 					discovered[pair].divRoutes++
 					if discovered[pair].maxCF < corrField {
